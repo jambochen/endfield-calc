@@ -7,9 +7,12 @@
   "gas_reactor_1": "Globo del reactor de gas",
   "grinder_1": "Unidad de triturado",
   "liquid_clean_gate_1": "Entrada de aguas residuales",
-  "liquid_cleaner_1": "Unidad de tratamiento de agua",
+  "liquid_cleaner_1": "Unidad de Tratamiento de Residuos",
   "liquid_purifier_1": "Unidad de purificación",
   "loader_1": "Cargador del depósito",
+  "magic_balancer_1": "Forja de Equilibrio",
+  "magic_spawner_1": "Forja de Luminiscencia",
+  "magic_spawner_2": "Forja de Luminiscencia Bipolar",
   "mix_pool_1": "Crisol del reactor",
   "mix_pool_2": "Crisol expandido",
   "planter_1": "Unidad de cultivo",
@@ -25,5 +28,6 @@
   "unloader_1": "Descargador del depósito",
   "vaporizer_1": "Unidad de dispersión de gas",
   "winder_1": "Unidad de engranajes",
+  "wonder_supply_port_1": "Puerto de Suministro de reconstrucción",
   "xiranite_oven_1": "Forja del cielo"
 }

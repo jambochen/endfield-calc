@@ -53,7 +53,7 @@
       "name": "液輔熔煉"
     },
     "tech_jinlong_2_liquid_cleaner_1": {
-      "name": "廢水處理"
+      "name": "廢料處理"
     },
     "tech_jinlong_2_xiranite_oven_amount_2": {
       "name": "洪爐擴容II"
@@ -85,6 +85,21 @@
     "tech_jinlong_4_liquid_purifier_mode_1": {
       "name": "氣體提純"
     },
+    "tech_jinlong_4_magic_balancer_1": {
+      "name": "清濁平衡"
+    },
+    "tech_jinlong_4_magic_spwaner_1_heng": {
+      "name": "明晦相疊"
+    },
+    "tech_jinlong_4_magic_spwaner_1_hui": {
+      "name": "晦型擴展"
+    },
+    "tech_jinlong_4_magic_spwaner_1_ming": {
+      "name": "明爐燃火"
+    },
+    "tech_jinlong_4_magic_spwaner_2": {
+      "name": "明晦分影"
+    },
     "tech_jinlong_4_shaper_mode_2": {
       "name": "氣輔塑形"
     },
@@ -96,6 +111,12 @@
     },
     "tech_jinlong_4_vaporizer_1": {
       "name": "氣體散布"
+    },
+    "tech_jinlong_4_wonder_supply_port_1": {
+      "name": "重建供應"
+    },
+    "tech_jinlong_4_xiranite_oven_amount_4": {
+      "name": "洪爐擴容V"
     },
     "tech_tundra_1_cmpt_1": {
       "name": "零件製造"

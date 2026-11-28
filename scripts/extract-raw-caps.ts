@@ -43,12 +43,10 @@
  *     extractor supports yet) are skipped with a warning.
  *
  *     cap(domain, ore) = Σ mines: rate(ore) × densityAtMaxDev / 100
- *     cap(domain, gas) = Σ mines: rate(gas) × densityAtMaxDev / 50
+ *     cap(domain, gas) = Σ mines: rate(gas) × densityAtMaxDev / gasDensityScale
  *
- * Gas density is HALF-SCALE: verified in-game (1.4), a "High Purity"
- * vent (density 50) yields the full 20/min and a "Low Purity" vent
- * (density 25) yields 10/min — so 50 is 100% output for gas, while ore
- * keeps the 100-scale (100 = high purity, 50 = low).
+ * The 1.4 scene encoded gas purity as 25/50 for 10/20 per minute.
+ * The 1.7 scene encodes the same purity levels as 50/100.
  *
  * Verified against the in-game region panel: Valley IV 560/1080/240,
  * Wuling 540/120/360 (incl. Wuling's 10 permanently-low originium
@@ -79,7 +77,7 @@ import { getPhaseMap, PHASE_GAS } from "./lib/phase";
 
 const SCRIPT_TAG = "extract-raw-caps";
 
-/** Gas items use the half-scale density model (50 = full output). */
+/** Identify gas nodes when decoding older half-scale scene exports. */
 function isGasItem(itemId: string): boolean {
   return getPhaseMap().get(itemId) === PHASE_GAS;
 }
@@ -345,6 +343,15 @@ function computeCaps(
   for (const d of domains) {
     for (const lid of d.levelGroup) byScene.set(lid, d);
   }
+  // Current scene exports use 50/100 for gas nodes, just like ore.
+  // Older exports used 25/50. Check all stages of in-domain gas nodes
+  // so a low-purity vent in a current scene uses the same scale.
+  const fullScaleGas = (scene.regions ?? []).some(
+    (region) => byScene.has(region.sceneId ?? "") && (region.mines ?? []).some(
+      (mine) => mine.itemId && isGasItem(mine.itemId) &&
+        finalReachablePercent(mine.densityLevel ?? []) > 50,
+    ),
+  );
 
   const out = new Map<string, DomainCaps>(
     domains.map((d) => [
@@ -401,17 +408,15 @@ function computeCaps(
             `[${(mine.densityLevel ?? []).join(",")}]`,
         );
       }
-      // Density scale: ore purity runs 0–100 (100 = high purity), gas
-      // purity runs 0–50 (50 = high purity = full base rate; 25 = low =
-      // half). Verified in-game 1.4 against gas-vent output timing.
-      const densityScale = isGasItem(itemId) ? 50 : 100;
+      const densityScale = !fullScaleGas && isGasItem(itemId) ? 50 : 100;
       let entry = domainCaps.caps.get(itemId);
       if (!entry) {
         entry = { ratePerMinute: 0, mix: new Map() };
         domainCaps.caps.set(itemId, entry);
       }
       entry.ratePerMinute += (rate * density) / densityScale;
-      entry.mix.set(density, (entry.mix.get(density) ?? 0) + 1);
+      const purityPercent = density * 100 / densityScale;
+      entry.mix.set(purityPercent, (entry.mix.get(purityPercent) ?? 0) + 1);
     }
   }
 
@@ -477,6 +482,9 @@ function computeCaps(
  */
 function applyManualOverrides(domains: DomainCaps[]): void {
   for (const d of domains) {
+    // The overrides describe the 1.4 panel at development level 24.
+    // Later scenes include the expansion mines and new development tiers.
+    if (d.maxDevLevel > 24) continue;
     const overrides = MANUAL_CAP_OVERRIDES.get(d.domainId);
     if (!overrides) continue;
     for (const [itemId, value] of overrides) {
@@ -527,17 +535,10 @@ function emitDataFile(domains: DomainCaps[]): string {
 // mining output at max Regional Development Level. Derived entirely from
 // the game data: mining spots + per-spot density schedules, region
 // membership + max dev level, and the base 20/min per-spot rate.
-// Spot-count comments show the density mix
-// at max dev. Ore purity runs on a 100-scale (100% = high purity, 50% =
-// low); gas purity runs on a 50-scale (50% = high purity = full rate,
-// 25% = low = half rate) — verified in-game (1.4).
+// Spot-count comments show the normalized density mix at max dev.
 //
-// A few values are PANEL-VERIFIED MANUAL OVERRIDES (flagged inline): the
-// 1.4 "Homecoming" Wuling gas vents + new-region nodes aren't in the
-// extractable scene data, so those caps are read off the in-game region
-// panel instead of counted. They self-retire once the data catches up
-// (the extractor warns to remove them). See MANUAL_CAP_OVERRIDES in
-// scripts/extract-raw-caps.ts.
+// Older Wuling exports may use panel-verified 1.4 overrides, flagged
+// inline. The 1.7 scene includes the expansion mines.
 //
 // Items without an entry — Burdo-Muck, liquids, any future non-rig raw —
 // have no default cap and stay unlimited unless the user sets one.

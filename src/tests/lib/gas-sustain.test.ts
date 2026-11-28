@@ -695,7 +695,8 @@ describe("gas sustain: real 1.4 data", () => {
     const plan = await calculateProductionPlan(
       [{ itemId: ItemId.ITEM_GAS_COPPER_ENR2, rate: 10 }],
       realItems,
-      realRecipes,
+      // Keep the original production path to exercise this regression.
+      realRecipes.filter((recipe) => recipe.facilityId !== FacilityId.MAGIC_BALANCER_1),
       realFacilities,
       { rawMaterials: WULING_RAWS },
     );

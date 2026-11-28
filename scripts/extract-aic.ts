@@ -76,43 +76,12 @@ import { idToEnumKey } from "./lib/codegen";
 import { computeFactoryDomains, type FactoryDomain } from "./lib/domains";
 import { readJson, readJsonWithHashIdsAsStrings, toLF } from "./lib/io";
 import { LANG_MAP } from "./lib/locales";
+import { computeAutoModeled, type AutoRecipe } from "./lib/modeled-sets";
 import { DATA_DIR, DEFAULT_DATA_DIR, REPO_ROOT } from "./lib/paths";
 
 const SCRIPT_TAG = "extract-aic";
 
-/**
- * FacilityIds the calculator currently models. Mirrors
- * `src/types/constants.ts:FacilityId`. Kept as a literal set here so the
- * extraction script can run standalone (no Vite alias resolution).
- */
-const KNOWN_FACILITY_IDS = new Set<string>([
-  "component_mc_1",
-  "dismantler_1",
-  "filling_powder_mc_1",
-  "furnance_1",
-  "gas_pump_1",
-  "gas_reactor_1",
-  "grinder_1",
-  "liquid_cleaner_1",
-  "liquid_purifier_1",
-  "loader_1",
-  "mix_pool_1",
-  "mix_pool_2",
-  "planter_1",
-  "pump_1",
-  "pump_2",
-  "seedcollector_1",
-  "shaper_1",
-  "thickener_1",
-  "tools_assebling_mc_1",
-  "transmuter_1",
-  "transmuter_2",
-  "unloader_1",
-  "vaporizer_1",
-  "winder_1",
-  "xiranite_oven_1",
-  // NOT gas_storager_1 — pure storage, unmodeled by the calculator.
-]);
+let knownFacilityIds: ReadonlySet<string>;
 
 /**
  * Compressed-id aliases used in `item_port_*` keys.
@@ -132,7 +101,7 @@ function resolveFacilityFromItemPort(itemPortId: string): string | null {
   const m = /^item_port_(.+)$/.exec(itemPortId);
   if (!m) return null;
   const tail = m[1];
-  if (KNOWN_FACILITY_IDS.has(tail)) return tail;
+  if (knownFacilityIds.has(tail)) return tail;
   if (FACILITY_ALIAS[tail]) return FACILITY_ALIAS[tail];
   return null;
 }
@@ -372,6 +341,7 @@ function resolveActions(
   techId: string,
   action: RawNodeAction,
   unlocksByTech: Map<string, string[]>,
+  recipesByFacilityMode: Map<string, Map<string, string[]>>,
 ): ResolvedAction[] {
   const machineMapFacilities = unlocksByTech.get(techId) ?? [];
   if (machineMapFacilities.length > 0) {
@@ -381,11 +351,22 @@ function resolveActions(
     }));
   }
   switch (action.actionType) {
+    case 7101:
+    case 7102: {
+      const formationId = action.actionType === 7102
+        ? "magic_heng"
+        : paramString(action.parameters[0]);
+      if (!formationId) return [];
+      const modeName = formationId.replaceAll("_", "-");
+      return [...recipesByFacilityMode]
+        .filter(([, modes]) => modes.has(modeName))
+        .map(([facilityId]) => ({ kind: "modeUnlock", facilityId, modeName }));
+    }
     case 3005: {
       const modeName = paramString(action.parameters[0]);
       const facilityId = paramString(action.parameters[1]);
       if (!modeName || !facilityId) return [];
-      if (!KNOWN_FACILITY_IDS.has(facilityId)) return [];
+      if (!knownFacilityIds.has(facilityId)) return [];
       return [{ kind: "modeUnlock", facilityId, modeName }];
     }
     case 5123: {
@@ -393,7 +374,7 @@ function resolveActions(
       const facilityId = paramString(action.parameters[1]);
       const delta = paramInt(action.parameters[2]);
       if (!domainId || !facilityId || delta === null) return [];
-      if (!KNOWN_FACILITY_IDS.has(facilityId)) return [];
+      if (!knownFacilityIds.has(facilityId)) return [];
       return [{ kind: "capRaise", facilityId, domainId, delta }];
     }
     default:
@@ -472,18 +453,12 @@ function loadNodes(tableCfg: string): RawNode[] {
  * facility and parse only the trailing `_normal` / `_liquid` suffix as the mode.
  */
 function loadRecipesByFacilityMode(
-  tableCfg: string,
+  recipes: readonly AutoRecipe[],
 ): Map<string, Map<string, string[]>> {
-  const file = readJson(
-    path.join(tableCfg, "FactoryMachineCraftTable.json"),
-  );
   const out = new Map<string, Map<string, string[]>>();
-  for (const [recipeId, entry] of Object.entries(file)) {
-    const e = entry as Record<string, unknown>;
-    const machineId = e.machineId as string;
-    const formulaGroupId = e.formulaGroupId as string;
+  for (const { id: recipeId, facilityId: machineId, formulaGroupId } of recipes) {
     if (!machineId || !formulaGroupId) continue;
-    if (!KNOWN_FACILITY_IDS.has(machineId)) continue;
+    if (!knownFacilityIds.has(machineId)) continue;
     // Trailing token after the last underscore is the mode (normal / liquid / ...)
     const lastUnderscore = formulaGroupId.lastIndexOf("_");
     if (lastUnderscore === -1) continue;
@@ -547,7 +522,7 @@ function loadFacilityBaseCaps(tableCfg: string): RawFacilityBaseCap[] {
   );
   const out: RawFacilityBaseCap[] = [];
   for (const [buildingId, entry] of Object.entries(file)) {
-    if (!KNOWN_FACILITY_IDS.has(buildingId)) continue;
+    if (!knownFacilityIds.has(buildingId)) continue;
     const e = entry as Record<string, unknown>;
     const placeDomains = (e.placeDomains as string[]) ?? [];
     const limitCnt = (e.placeDomainLimitCnt as number[]) ?? [];
@@ -779,20 +754,22 @@ function resolveRecipeIds(
  */
 function buildGatedModesByFacility(
   rawNodes: RawNode[],
+  unlocksByTech: Map<string, string[]>,
+  recipesByFacilityMode: Map<string, Map<string, string[]>>,
 ): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
   for (const node of rawNodes) {
-    if (node.action.actionType !== 3005) continue;
-    const modeName = paramString(node.action.parameters[0]);
-    const facilityId = paramString(node.action.parameters[1]);
-    if (!modeName || !facilityId) continue;
-    if (!KNOWN_FACILITY_IDS.has(facilityId)) continue;
-    let bucket = out.get(facilityId);
-    if (!bucket) {
-      bucket = new Set();
-      out.set(facilityId, bucket);
+    if (node.action.actionType !== 3005 && node.action.actionType !== 7101 && node.action.actionType !== 7102) continue;
+    for (const action of resolveActions(node.techId, node.action, unlocksByTech, recipesByFacilityMode)) {
+      if (action.kind !== "modeUnlock") continue;
+      const { facilityId, modeName } = action;
+      let bucket = out.get(facilityId);
+      if (!bucket) {
+        bucket = new Set();
+        out.set(facilityId, bucket);
+      }
+      bucket.add(modeName);
     }
-    bucket.add(modeName);
   }
   return out;
 }
@@ -827,7 +804,7 @@ function buildGatedRecipesByFacility(
     if (!param || !knownRecipes.has(param)) continue;
     const facilityId = recipeFacilityById.get(param);
     if (!facilityId) continue;
-    if (!KNOWN_FACILITY_IDS.has(facilityId)) continue;
+    if (!knownFacilityIds.has(facilityId)) continue;
     let bucket = out.get(facilityId);
     if (!bucket) {
       bucket = new Set();
@@ -867,7 +844,7 @@ function applyLeanFilter(
       nameOverrides.set(node.techId, hybrid.nameOverride);
       continue;
     }
-    const resolved = resolveActions(node.techId, node.action, unlocksByTech);
+    const resolved = resolveActions(node.techId, node.action, unlocksByTech, recipesByFacilityMode);
     if (resolved.length === 0) continue;
     kept.set(node.techId, node);
     resolvedActions.set(node.techId, resolved);
@@ -1201,13 +1178,15 @@ export function run(): void {
   const tableCfg = path.join(DATA_DIR, "TableCfg");
   console.log(`[${SCRIPT_TAG}] Reading from: ${tableCfg}`);
 
+  const { autoFacilityIds, autoRecipes } = computeAutoModeled();
+  knownFacilityIds = autoFacilityIds;
   const rawGroups = loadGroups(tableCfg);
   const rawLayers = loadLayers(tableCfg);
   const rawNodes = loadNodes(tableCfg);
   const baseCaps = loadFacilityBaseCaps(tableCfg);
   const unlocksByTech = loadFacilityUnlocksByTech(tableCfg);
-  const recipesByFacilityMode = loadRecipesByFacilityMode(tableCfg);
-  const gatedModesByFacility = buildGatedModesByFacility(rawNodes);
+  const recipesByFacilityMode = loadRecipesByFacilityMode(autoRecipes);
+  const gatedModesByFacility = buildGatedModesByFacility(rawNodes, unlocksByTech, recipesByFacilityMode);
   const itemNameHashById = loadItemNameHashes(tableCfg);
   const rawDomains = computeFactoryDomains();
 

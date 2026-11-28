@@ -669,15 +669,16 @@ describe("Facility cap binding without alternative producer", () => {
     // and no over-cap arises (the soft-cap design working as intended).
     // Exclude the transmuters to preserve THIS scenario's premise: cap
     // binding with NO alternative producer.
-    const recipesWithoutTransmuterPowder = recipes.filter(
+    const recipesWithoutAlternativePowder = recipes.filter(
       (r) =>
         r.facilityId !== FacilityId.TRANSMUTER_1 &&
-        r.facilityId !== FacilityId.TRANSMUTER_2,
+        r.facilityId !== FacilityId.TRANSMUTER_2 &&
+        r.id !== RecipeId.MAGIC_BALANCER_1_XIRANITE_ENR,
     );
     const plan = await calculateProductionPlan(
       [{ itemId: ItemId.ITEM_XIRANITE_ENR_POWDER, rate: 6 }],
       items,
-      recipesWithoutTransmuterPowder,
+      recipesWithoutAlternativePowder,
       facilities,
       {
         rawMaterials: ALL_RAWS,

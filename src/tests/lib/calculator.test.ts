@@ -1185,7 +1185,8 @@ describe("Real 1.2 data regression", () => {
     const plan = await calculateProductionPlan(
       [{ itemId: ItemId.ITEM_LIQUID_COPPER_ENR, rate: 30 }],
       items,
-      recipes,
+      // Keep the original production path to exercise this regression.
+      recipes.filter((recipe) => recipe.facilityId !== FacilityId.MAGIC_BALANCER_1),
       facilities,
       { rawMaterials: ALL_RAWS },
     );

@@ -83,4 +83,14 @@ export const powerFuels: readonly PowerFuel[] = [
       craftingTime: 40,
     },
   },
+  {
+    powerGeneration: 6400,
+    recipe: {
+      id: RecipeId.BURN_ITEM_PROC_BATTERY_6,
+      inputs: [{ itemId: ItemId.ITEM_PROC_BATTERY_6, amount: 1 }],
+      outputs: [],
+      facilityId: FacilityId.POWER_STATION_1,
+      craftingTime: 40,
+    },
+  },
 ];

@@ -607,8 +607,9 @@ function buildProductionGraph(
   graph.targets.forEach((id) => activeItemIds.add(id));
   graph.rawMaterials.forEach((id) => activeItemIds.add(id));
   activeRecipeIds.forEach((recipeId) => {
-    graph.recipeInputs.get(recipeId)?.forEach((id) => activeItemIds.add(id));
-    graph.recipeOutputs.get(recipeId)?.forEach((id) => activeItemIds.add(id));
+    const recipe = flowData.effectiveRecipes?.get(recipeId) ?? maps.recipeMap.get(recipeId)!;
+    for (const { itemId } of recipe.inputs) activeItemIds.add(itemId);
+    for (const { itemId } of recipe.outputs) activeItemIds.add(itemId);
   });
 
   // Recipe-produced rate of an item = Σ (output rate × fc) over active
@@ -622,7 +623,7 @@ function buildProductionGraph(
     graph.recipeOutputs.forEach((outputItems, recipeId) => {
       if (!activeRecipeIds.has(recipeId)) return;
       if (!outputItems.has(itemId)) return;
-      const recipe = maps.recipeMap.get(recipeId)!;
+      const recipe = flowData.effectiveRecipes?.get(recipeId) ?? maps.recipeMap.get(recipeId)!;
       const facilityCount = flowData.recipeFacilityCounts.get(recipeId) || 0;
       const output = recipe.outputs.find((o) => o.itemId === itemId);
       if (output) {
@@ -729,7 +730,7 @@ function buildProductionGraph(
     nodes.set(recipeId, {
       type: "recipe",
       recipeId,
-      recipe: recipeData.recipe,
+      recipe: flowData.effectiveRecipes?.get(recipeId) ?? recipeData.recipe,
       facility,
       facilityCount: flowData.recipeFacilityCounts.get(recipeId) || 0,
       isDisposal,
@@ -755,6 +756,8 @@ function buildProductionGraph(
     if (!activeItemIds.has(itemId)) return;
     recipeIds.forEach((recipeId) => {
       if (!nodes.has(recipeId)) return;
+      const effective = flowData.effectiveRecipes?.get(recipeId);
+      if (effective && !effective.inputs.some((input) => input.itemId === itemId)) return;
       edges.push({ from: itemId, to: recipeId });
     });
   });
@@ -763,6 +766,8 @@ function buildProductionGraph(
     if (!nodes.has(recipeId)) return;
     itemIds.forEach((itemId) => {
       if (!activeItemIds.has(itemId)) return;
+      const effective = flowData.effectiveRecipes?.get(recipeId);
+      if (effective && !effective.outputs.some((output) => output.itemId === itemId)) return;
       edges.push({ from: recipeId, to: itemId });
     });
   });
@@ -783,19 +788,19 @@ function buildProductionGraph(
       .filter((recipeId) => activeRecipeIds.has(recipeId))
       .flatMap((recipeId) => {
         const recipeData = graph.recipeNodes.get(recipeId)!;
+        const recipe = flowData.effectiveRecipes?.get(recipeId) ?? recipeData.recipe;
         const facilityCount = flowData.recipeFacilityCounts.get(recipeId) || 0;
-        const outputs = recipeData.recipe.outputs;
         const { facility, binId, sisters } = resolveBinInfo(
           recipeId,
           recipeData.facility,
         );
 
-        return outputs.map((out) => ({
+        return recipe.outputs.map((out) => ({
           item: graph.itemNodes.get(out.itemId)!.item,
           targetRate:
-            calcRate(out.amount, recipeData.recipe.craftingTime) *
+            calcRate(out.amount, recipe.craftingTime) *
             facilityCount,
-          recipe: recipeData.recipe,
+          recipe,
           facility,
           facilityCount,
           isRawMaterial: false,
@@ -1144,13 +1149,8 @@ async function selectMetastorageImports(
   let best = await solve(selected);
   const diagnostics: MetastorageBudgetDiagnostic[] = [];
 
-  // DEV-only enumeration cost telemetry. Each candidate triggers one
-  // full lexicographic solve; measured overhead is ~130ms on a heavy
-  // 5-target / 17-candidate plan (HiGHS solves ≈2ms each on these
-  // graphs), comfortably under the hook's 300ms loading-overlay
-  // debounce — so no screening/short-circuit is warranted at current
-  // scale. This log surfaces the cost if a future multi-route or wider
-  // candidate set pushes it past that budget.
+  // Each candidate triggers a full lexicographic solve. Log elapsed time
+  // per route enumeration so changes in candidate or model size are visible.
   const enumStart = import.meta.env?.DEV ? performance.now() : 0;
   let candidatesEvaluated = 0;
 
@@ -1775,9 +1775,12 @@ export async function calculateProductionPlan(
       });
     }
 
+    const packedRecipes = flowData.effectiveRecipes?.size
+      ? new Map([...maps.recipeMap, ...flowData.effectiveRecipes])
+      : maps.recipeMap;
     const packing = await packBins({
       recipeSlotDemands: flowData.recipeFacilityCounts,
-      recipeMap: maps.recipeMap,
+      recipeMap: packedRecipes,
       itemMap: maps.itemMap,
       facilityMap: maps.facilityMap,
       recipeOverrides,
@@ -1787,7 +1790,7 @@ export async function calculateProductionPlan(
       packing.bins,
       sccs,
       packing.allocations,
-      maps.recipeMap,
+      packedRecipes,
       graph.rawMaterials,
     );
     // Catalyst contract (the plan-level channel display code consumes,

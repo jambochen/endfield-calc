@@ -7,9 +7,12 @@
   "gas_reactor_1": "기체 반응로",
   "grinder_1": "분쇄기",
   "liquid_clean_gate_1": "오염수 유입구",
-  "liquid_cleaner_1": "오염수 처리기",
+  "liquid_cleaner_1": "폐기물 처리기",
   "liquid_purifier_1": "정제기",
   "loader_1": "창고 입력 포트",
+  "magic_balancer_1": "균형로",
+  "magic_spawner_1": "명회로",
+  "magic_spawner_2": "분화 명회로",
   "mix_pool_1": "반응기",
   "mix_pool_2": "확장 반응기",
   "planter_1": "재배기",
@@ -25,5 +28,6 @@
   "unloader_1": "창고 출력 포트",
   "vaporizer_1": "기체 분산기",
   "winder_1": "장비 부품 합성기",
+  "wonder_supply_port_1": "재건 공급 포트",
   "xiranite_oven_1": "천화로"
 }

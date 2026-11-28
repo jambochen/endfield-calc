@@ -1568,7 +1568,8 @@ describe("Facility View front-loaded per-building rates", () => {
     const plan = await calculateProductionPlan(
       userPlanTargets,
       items,
-      recipes,
+      // Keep the original production path to exercise this regression.
+      recipes.filter((recipe) => recipe.facilityId !== FacilityId.MAGIC_BALANCER_1),
       facilities,
       userPlanOptions,
     );

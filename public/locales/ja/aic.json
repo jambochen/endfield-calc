@@ -53,7 +53,7 @@
       "name": "液体精錬"
     },
     "tech_jinlong_2_liquid_cleaner_1": {
-      "name": "廃水処理"
+      "name": "無害化処理"
     },
     "tech_jinlong_2_xiranite_oven_amount_2": {
       "name": "洪炉拡張Ⅱ"
@@ -85,6 +85,21 @@
     "tech_jinlong_4_liquid_purifier_mode_1": {
       "name": "ガス精製"
     },
+    "tech_jinlong_4_magic_balancer_1": {
+      "name": "清濁の均衡"
+    },
+    "tech_jinlong_4_magic_spwaner_1_heng": {
+      "name": "晦明の重なり"
+    },
+    "tech_jinlong_4_magic_spwaner_1_hui": {
+      "name": "拡張・晦"
+    },
+    "tech_jinlong_4_magic_spwaner_1_ming": {
+      "name": "明炉の火"
+    },
+    "tech_jinlong_4_magic_spwaner_2": {
+      "name": "晦明双影"
+    },
     "tech_jinlong_4_shaper_mode_2": {
       "name": "ガスアシスト成形"
     },
@@ -96,6 +111,12 @@
     },
     "tech_jinlong_4_vaporizer_1": {
       "name": "ガス散布"
+    },
+    "tech_jinlong_4_wonder_supply_port_1": {
+      "name": "再建供給"
+    },
+    "tech_jinlong_4_xiranite_oven_amount_4": {
+      "name": "洪炉拡張Ⅴ"
     },
     "tech_tundra_1_cmpt_1": {
       "name": "部品製造"

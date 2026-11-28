@@ -28,9 +28,23 @@ import {
 import { aicGroups, aicNodes } from "@/data/aic-plans";
 import type { AicTechId } from "@/types/aic";
 import { DomainId } from "@/types/domain";
-import { FacilityId, ItemId } from "@/types/constants";
+import { FacilityId, ItemId, RecipeId } from "@/types/constants";
 
 import { ALL_RAWS } from "./utils";
+
+test("Wuling unlocks the two array projectors through their own AIC research", () => {
+  const projectorResearch = [
+    ["tech_jinlong_4_magic_spwaner_1_ming", FacilityId.MAGIC_SPAWNER_1],
+    ["tech_jinlong_4_magic_spwaner_2", FacilityId.MAGIC_SPAWNER_2],
+  ] as const;
+  const unlocked = computeUnlockedFacilities(allResearched(), allDomainsActive());
+  for (const [tech, facility] of projectorResearch) {
+    expect(unlocked.has(facility)).toBe(true);
+    expect(
+      computeUnlockedFacilities(allButNotResearched(tech), allDomainsActive()).has(facility),
+    ).toBe(false);
+  }
+});
 
 /**
  * Helper: derive a fully-unlocked research set from `aicNodes`. Mimics
@@ -62,6 +76,26 @@ const allButNotResearched = (
 };
 
 describe("AIC integration: recipe availability + calculator", () => {
+  test("Rebuilding Supply unlocks the port and sits before the T-Array research", () => {
+    const tech = "tech_jinlong_4_wonder_supply_port_1" as AicTechId;
+    const turbid = aicNodes.find((node) => node.id === "tech_jinlong_4_magic_spwaner_1_hui");
+    expect(turbid?.preNodes).toContain(tech);
+    const port = facilities.find((facility) => facility.id === FacilityId.WONDER_SUPPLY_PORT_1);
+    expect(port?.buffersIn.belt).toEqual([{ ports: 3 }]);
+    expect(port?.buffersOut.belt).toEqual([]);
+  });
+
+  test("T-Cuprium requires T-Array research even after the projector is unlocked", () => {
+    const researched = allButNotResearched("tech_jinlong_4_magic_spwaner_1_hui");
+    const unlocked = computeUnlockedFacilities(researched, allDomainsActive());
+    const modes = computeUnlockedModes(researched, unlocked);
+    const { gatedRecipeIds } = computeRecipeAvailability(recipes, unlocked, modes);
+
+    expect(unlocked.has(FacilityId.MAGIC_SPAWNER_1)).toBe(true);
+    expect(gatedRecipeIds.has(RecipeId.FORMATION_MAGIC_HUI_ITEM_COPPER_HUI_1)).toBe(true);
+    expect(gatedRecipeIds.has(RecipeId.FORMATION_MAGIC_MING_ITEM_COPPER_MING_1)).toBe(false);
+  });
+
   test("with all techs researched + all domains active, every game recipe is available", () => {
     const researched = allResearched();
     const activeDomains = allDomainsActive();

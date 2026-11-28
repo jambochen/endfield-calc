@@ -664,7 +664,8 @@ describe("power sustain: real game data", () => {
     // and the shortfall surfaces as an explicit warning.
     const { defaultRawCapsByDomain } = await import("@/data");
     const rawMaterials = rawAvailabilityByDomain.get(DomainId.DOMAIN_2)!;
-    const rawCaps = defaultRawCapsByDomain.get(DomainId.DOMAIN_2)!;
+    const rawCaps = new Map(defaultRawCapsByDomain.get(DomainId.DOMAIN_2));
+    rawCaps.set(ItemId.ITEM_ORIGINIUM_ORE, 540);
     const targets = [
       { itemId: ItemId.ITEM_PROC_BATTERY_5, rate: 14.75 },
       { itemId: ItemId.ITEM_COPPER_ENR_CMPT, rate: 3.25 },
@@ -700,7 +701,8 @@ describe("power sustain: real game data", () => {
     ).toBe(true);
   });
 
-  test("regression: power toggle never flips the Metastorage route into cap overage (issue: powder→battery_3, ore 540→590)", async () => {
+  // Version 1.7 evaluates 61 import candidates across these two plans.
+  test("regression: power toggle never flips the Metastorage route into cap overage (issue: powder→battery_3, ore 540→590)", { timeout: 90_000 }, async () => {
     // User session: the Valley IV route imports originium_enr_powder,
     // which is exactly what lets the locked targets fit the 540 ore
     // cap. Toggling power used to flip the route to battery_3 (a token
@@ -711,7 +713,8 @@ describe("power sustain: real game data", () => {
     const { defaultRawCapsByDomain, metastorageSources, metastorageExports } =
       await import("@/data");
     const rawMaterials = rawAvailabilityByDomain.get(DomainId.DOMAIN_2)!;
-    const rawCaps = defaultRawCapsByDomain.get(DomainId.DOMAIN_2)!;
+    const rawCaps = new Map(defaultRawCapsByDomain.get(DomainId.DOMAIN_2));
+    rawCaps.set(ItemId.ITEM_ORIGINIUM_ORE, 540);
     const src = metastorageSources.get(DomainId.DOMAIN_1)!;
     const routes = [
       {

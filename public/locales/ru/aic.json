@@ -53,7 +53,7 @@
       "name": "Очистка жидкостью"
     },
     "tech_jinlong_2_liquid_cleaner_1": {
-      "name": "Модуль очистки воды"
+      "name": "Утилизация"
     },
     "tech_jinlong_2_xiranite_oven_amount_2": {
       "name": "Расширение кузницы II"
@@ -85,6 +85,21 @@
     "tech_jinlong_4_liquid_purifier_mode_1": {
       "name": "Рафинирование газа"
     },
+    "tech_jinlong_4_magic_balancer_1": {
+      "name": "С/М-равновесие"
+    },
+    "tech_jinlong_4_magic_spwaner_1_heng": {
+      "name": "С/М-наложение"
+    },
+    "tech_jinlong_4_magic_spwaner_1_hui": {
+      "name": "Расширение: муть"
+    },
+    "tech_jinlong_4_magic_spwaner_1_ming": {
+      "name": "Воспламенение кузницы"
+    },
+    "tech_jinlong_4_magic_spwaner_2": {
+      "name": "Двухполюсность кузницы"
+    },
     "tech_jinlong_4_shaper_mode_2": {
       "name": "Пневматическая формовка"
     },
@@ -96,6 +111,12 @@
     },
     "tech_jinlong_4_vaporizer_1": {
       "name": "Рассеивание газа"
+    },
+    "tech_jinlong_4_wonder_supply_port_1": {
+      "name": "Снабжение восстановления"
+    },
+    "tech_jinlong_4_xiranite_oven_amount_4": {
+      "name": "Расширение кузницы V"
     },
     "tech_tundra_1_cmpt_1": {
       "name": "Штамповка деталей"

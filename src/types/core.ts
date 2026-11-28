@@ -33,6 +33,14 @@ type Recipe = {
    * `src/data/gas-sustain.ts` (1=inert, 2=water, 3=acid, 4=xiranite).
    */
   gasEnv?: number;
+  /** Input consumed at full rate for each placed facility, independent of load. */
+  fixedInput?: ItemId;
+  /** Each non-upkeep input, in order, feeds a separately loaded output. */
+  independentOutputs?: boolean;
+  /** Independently loaded outputs with the same group share a projection's belt capacity. */
+  outputLoadGroups?: number[];
+  /** Number of collaborating facilities that make up one run of this recipe. */
+  facilitiesPerRun?: number;
 };
 
 /**

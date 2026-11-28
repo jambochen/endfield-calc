@@ -508,6 +508,7 @@ export type LPInput = {
 export type LPSolution = {
   feasible: true;
   facilityCounts: Map<RecipeId, number>;
+  effectiveRecipes: Map<RecipeId, Recipe>;
   /** Per-item deficit to propagate to upstream producers (only populated for items with `type: "disposal-slack"` in the input). */
   disposalDeficits: Map<ItemId, number>;
   /**
@@ -692,7 +693,13 @@ type LPModel = {
   opType: "min";
   constraints: Record<string, { min?: number; max?: number; equal?: number }>;
   variables: Record<string, Record<string, number>>;
+  ints?: Record<string, 1>;
 };
+
+function loadVariable(placedVariable: string, recipe: Recipe, inputIndex: number): string {
+  const load = placedVariable.replace("x_", "load_");
+  return recipe.independentOutputs ? `${load}_${inputIndex}` : load;
+}
 
 const buildModel = (
   input: LPInput,
@@ -760,6 +767,7 @@ const buildModel = (
 
   const variables: LPModel["variables"] = {};
   const recipeIndexMap = new Map<string, RecipeId>();
+  const ints: Record<string, 1> = {};
   input.recipes.forEach((recipe, idx) => {
     const varName = `x_${idx}`;
     variables[varName] = buildVariableCoefficients(
@@ -771,6 +779,50 @@ const buildModel = (
       input.producibleRaws,
     );
     recipeIndexMap.set(varName, recipe.id);
+    if (!recipe.fixedInput) return;
+
+    // x counts operating projectors. load is the belt utilization,
+    // bounded by x. Only the specified upkeep input follows x.
+    const fixed = recipe.inputs.find((item) => item.itemId === recipe.fixedInput)!;
+    const fixedRate = calcRate(fixed.amount, recipe.craftingTime);
+    const full = variables[varName];
+    const facilitiesPerRun = recipe.facilitiesPerRun ?? 1;
+    const placed: Record<string, number> = {
+      buildingCount: full.buildingCount * facilitiesPerRun,
+      power: full.power * facilitiesPerRun,
+    };
+    const balance = itemConstraintNames.get(fixed.itemId);
+    if (balance) placed[balance] = -fixedRate;
+    const fixedRawCost = input.rawMaterials.has(fixed.itemId) && !input.costlessRaws.has(fixed.itemId)
+      ? fixedRate
+      : 0;
+    placed.rawCost = fixedRawCost;
+
+    const workInputs = recipe.inputs.filter((item) => item.itemId !== recipe.fixedInput);
+    const activities = recipe.independentOutputs
+      ? recipe.outputs.map((output, index) => buildVariableCoefficients(
+          { ...recipe, inputs: [workInputs[index]], outputs: [output] },
+          itemConstraintNames, input.rawMaterials, input.costlessRaws,
+          input.facilityMap, input.producibleRaws,
+        ))
+      : [full];
+    if (!recipe.independentOutputs) {
+      if (balance) full[balance] += fixedRate;
+      full.rawCost -= fixedRawCost;
+    }
+    for (const [index, activity] of activities.entries()) {
+      const loadName = loadVariable(varName, recipe, index);
+      const group = recipe.outputLoadGroups?.[index] ?? index;
+      const link = `load_limit_${idx}_${group}`;
+      delete activity.buildingCount;
+      delete activity.power;
+      activity[link] = 1;
+      placed[link] = -1;
+      constraints[link] = { max: 0 };
+      variables[loadName] = activity;
+    }
+    variables[varName] = placed;
+    ints[varName] = 1;
   });
 
   // Add two-sided disposal slack variables. The constraint above is
@@ -873,8 +925,10 @@ const buildModel = (
     // new form is ~3k × 3 = 9k.
     if (capConstraintByItem.size > 0) {
       input.recipes.forEach((recipe, idx) => {
-        const varName = `x_${idx}`;
-        for (const inp of recipe.inputs) {
+        for (const [inputIndex, inp] of recipe.inputs.entries()) {
+          const varName = recipe.fixedInput && recipe.fixedInput !== inp.itemId
+            ? loadVariable(`x_${idx}`, recipe, inputIndex)
+            : `x_${idx}`;
           const constraintName = capConstraintByItem.get(inp.itemId);
           if (!constraintName) continue;
           const consumption = calcRate(inp.amount, recipe.craftingTime);
@@ -993,7 +1047,7 @@ const buildModel = (
       constraints[constraintName] = { max: cap };
       for (const idx of idxs) {
         const varName = `x_${idx}`;
-        variables[varName][constraintName] = 1;
+        variables[varName][constraintName] = input.recipes[idx].facilitiesPerRun ?? 1;
       }
       variables[slackName] = {
         [constraintName]: -1,
@@ -1078,13 +1132,19 @@ const buildModel = (
       input.recipes.forEach((recipe, idx) => {
         const facility = input.facilityMap.get(recipe.facilityId);
         const generation = generationByRecipe.get(recipe.id) ?? 0;
-        let coef = generation - (facility?.powerConsumption ?? 0);
+        let coef = generation - (facility?.powerConsumption ?? 0) * (recipe.facilitiesPerRun ?? 1);
         if (pumpPowerPerItemRate && pumpPowerPerItemRate.size > 0) {
-          for (const inp of recipe.inputs) {
+          for (const [inputIndex, inp] of recipe.inputs.entries()) {
             if (!input.rawMaterials.has(inp.itemId)) continue;
             const perItemRate = pumpPowerPerItemRate.get(inp.itemId);
             if (!perItemRate) continue;
-            coef -= calcRate(inp.amount, recipe.craftingTime) * perItemRate;
+            const watts = calcRate(inp.amount, recipe.craftingTime) * perItemRate;
+            if (recipe.fixedInput && recipe.fixedInput !== inp.itemId) {
+              const load = variables[loadVariable(`x_${idx}`, recipe, inputIndex)];
+              load[rowName] = (load[rowName] ?? 0) - watts;
+            } else {
+              coef -= watts;
+            }
           }
         }
         if (coef !== 0) variables[`x_${idx}`][rowName] = coef;
@@ -1185,6 +1245,7 @@ const buildModel = (
       opType: "min",
       constraints,
       variables,
+      ints,
     },
     recipeIndexMap,
     disposalDeficitSlackVarMap,
@@ -1199,6 +1260,7 @@ const buildModel = (
 
 type ExtractedSolution = {
   facilityCounts: Map<RecipeId, number>;
+  effectiveRecipes: Map<RecipeId, Recipe>;
   disposalDeficits: Map<ItemId, number>;
   disposalSurpluses: Map<ItemId, number>;
   rawCapOveruse: Map<ItemId, number>;
@@ -1235,6 +1297,7 @@ const extractSolution = (
   for (const r of recipes) recipesById.set(r.id, r);
 
   const facilityCounts = new Map<RecipeId, number>();
+  const effectiveRecipes = new Map<RecipeId, Recipe>();
   let totalRaw = 0;
   let totalBuildings = 0;
   let totalPower = 0;
@@ -1254,8 +1317,30 @@ const extractSolution = (
     if (fc > 0 && Math.abs(fc - nearest) <= FACILITY_COUNT_EPSILON) {
       fc = nearest;
     }
+    let recipe = recipesById.get(recipeId)!;
+    const facilitiesPerRun = recipe.facilitiesPerRun ?? 1;
+    fc *= facilitiesPerRun;
     facilityCounts.set(recipeId, fc);
-    const recipe = recipesById.get(recipeId)!;
+    if (recipe.fixedInput && fc > 0) {
+      const scale = (item: Recipe["inputs"][number], index: number) => {
+        const load = rawResult[loadVariable(varName, recipe, index)];
+        return { ...item, amount: item.amount * (typeof load === "number" ? load / fc : 0) };
+      };
+      const inputs = new Map<ItemId, number>();
+      for (const [index, item] of recipe.inputs.entries()) {
+        const amount = item.itemId === recipe.fixedInput
+          ? item.amount / facilitiesPerRun
+          : scale(item, index).amount;
+        inputs.set(item.itemId, (inputs.get(item.itemId) ?? 0) + amount);
+      }
+      recipe = {
+        ...recipe,
+        inputs: [...inputs].map(([itemId, amount]) => ({ itemId, amount }))
+          .filter((item) => item.amount > 0),
+        outputs: recipe.outputs.map(scale).filter((item) => item.amount > 0),
+      };
+      effectiveRecipes.set(recipeId, recipe);
+    }
     totalRaw +=
       (rawCostPerFacility(recipe, rawMaterials, costlessRaws) +
         producibleRawCraftSurcharge(recipe, producibleRaws)) *
@@ -1349,6 +1434,7 @@ const extractSolution = (
 
   return {
     facilityCounts,
+    effectiveRecipes,
     disposalDeficits,
     disposalSurpluses,
     rawCapOveruse,
@@ -1405,6 +1491,7 @@ const coefficientConsistentTotal = (
 const finaliseSolution = (sol: ExtractedSolution): LPSolution => ({
   feasible: true,
   facilityCounts: sol.facilityCounts,
+  effectiveRecipes: sol.effectiveRecipes,
   disposalDeficits: sol.disposalDeficits,
   disposalSurpluses: sol.disposalSurpluses,
   rawCapOveruse: sol.rawCapOveruse,
@@ -1475,6 +1562,7 @@ export const solveLP = async (input: LPInput): Promise<LPResult> => {
     return {
       feasible: true,
       facilityCounts: new Map(),
+      effectiveRecipes: new Map(),
       disposalDeficits: new Map(),
       disposalSurpluses: new Map(),
       rawCapOveruse: new Map(),

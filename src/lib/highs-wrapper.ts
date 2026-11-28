@@ -210,8 +210,18 @@ function buildLpFileString(model: LPModel): string {
 
   // === Objective ===
   lines.push(model.opType === "max" ? "Maximize" : "Minimize");
-  const objKey = model.optimize;
-  const objTerms = collectVariableCoefficients(model.variables, objKey);
+  // Transpose the sparse columns once. Projector load groups add many
+  // one- or two-term rows, and every lexicographic pass serializes them.
+  const rows = new Map<string, Array<{ varName: string; coef: number }>>();
+  for (const [varName, column] of Object.entries(model.variables)) {
+    for (const [name, coef] of Object.entries(column)) {
+      if (coef === 0) continue;
+      const terms = rows.get(name);
+      if (terms) terms.push({ varName, coef });
+      else rows.set(name, [{ varName, coef }]);
+    }
+  }
+  const objTerms = rows.get(model.optimize) ?? [];
   lines.push(` obj: ${formatExpression(objTerms)}`);
   lines.push("");
 
@@ -225,7 +235,7 @@ function buildLpFileString(model: LPModel): string {
   let structurallyInfeasible = false;
   lines.push("Subject To");
   for (const [cName, bounds] of Object.entries(model.constraints)) {
-    const terms = collectVariableCoefficients(model.variables, cName);
+    const terms = rows.get(cName) ?? [];
     if (terms.length === 0) {
       // Zero-coefficient constraint: check whether the implicit
       // constant `0` satisfies the bound. If not, the LP is
@@ -284,27 +294,6 @@ function buildLpFileString(model: LPModel): string {
 
   lines.push("End");
   return lines.join("\n");
-}
-
-/**
- * Collect (varName, coefficient) pairs for one row of the model — the
- * coefficient each variable contributes to either the objective or one
- * named constraint.
- *
- * Returns only entries with non-zero coefficient (omitted zeros never
- * appear in the LP file).
- */
-function collectVariableCoefficients(
-  variables: Record<string, Record<string, number>>,
-  rowName: string,
-): Array<{ varName: string; coef: number }> {
-  const out: Array<{ varName: string; coef: number }> = [];
-  for (const [varName, coefMap] of Object.entries(variables)) {
-    const c = coefMap[rowName];
-    if (c === undefined || c === 0) continue;
-    out.push({ varName, coef: c });
-  }
-  return out;
 }
 
 /**

@@ -17,14 +17,13 @@ import { createMetastorageSourceId } from "@/lib/node-keys";
 import { filterPlanForDisplay } from "@/lib/plan-helpers";
 import { getTransportCount } from "@/lib/utils";
 import type {
-  FacilityId,
   ItemId,
   ProductionDependencyGraph,
   Recipe,
   RecipeId,
 } from "@/types";
 import type { MetastorageRouteConfig } from "@/types/metastorage";
-import { DomainId } from "@/types/constants";
+import { DomainId, FacilityId } from "@/types/constants";
 import type { Edge, Node } from "@xyflow/react";
 import { ALL_RAWS } from "./utils";
 
@@ -581,7 +580,8 @@ describe("belt-minimizing producer→consumer decomposition (issue #91)", () => 
     const plan = await calculateProductionPlan(
       [{ itemId: targetId, rate: 6 }],
       items,
-      recipes,
+      // Keep the original production path to exercise this regression.
+      recipes.filter((recipe) => !recipe.fixedInput && recipe.facilityId !== FacilityId.MAGIC_BALANCER_1),
       facilities,
       { rawMaterials: ALL_RAWS },
     );
@@ -632,7 +632,8 @@ describe("belt-minimizing producer→consumer decomposition (issue #91)", () => 
     const plan = await calculateProductionPlan(
       [{ itemId: targetId, rate: 6 }],
       items,
-      recipes,
+      // Keep the original production path to exercise this regression.
+      recipes.filter((recipe) => !recipe.fixedInput && recipe.facilityId !== FacilityId.MAGIC_BALANCER_1),
       facilities,
       { rawMaterials: ALL_RAWS },
     );

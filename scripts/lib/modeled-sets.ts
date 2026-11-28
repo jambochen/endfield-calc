@@ -25,6 +25,7 @@
  * `src/data/gas-sustain.ts` and needs the Facility entry for building/
  * tile/power totals).
  */
+import { existsSync } from "node:fs";
 import { readJson, readJsonWithHashIdsAsStrings } from "./io";
 import { tablePath } from "./paths";
 
@@ -38,11 +39,91 @@ export const GROUP_A_ALLOWLIST: ReadonlySet<string> = new Set([
   "vaporizer_1",
 ]);
 
+/** Projectors have physical ports but no machine craft group. */
+function readFormationProjectors(): Record<string, RawFormationProjector> {
+  const file = tablePath("FactoryFormationStakeTable");
+  return existsSync(file) ? readJson(file) : {};
+}
+
+export function readPortOnlyFacilities(projectors = readFormationProjectors()): Set<string> {
+  const facilities = new Set([...GROUP_A_ALLOWLIST, ...Object.keys(projectors)]);
+  if (existsSync(tablePath("WonderStageTable"))) facilities.add("wonder_supply_port_1");
+  return facilities;
+}
+
+interface RawFormationProjector {
+  consumeItem: string;
+  consumeRate: number;
+  selectableFormationIds: string[];
+  ranges: Array<{ depth: number; width: number; x: number; z: number }>;
+}
+
+interface RawFormationTransfer {
+  formationId: string;
+  fromItemId: string;
+  toItemId: string;
+  transferChances: number[];
+}
+
+/**
+ * A projected array can convert material passing along parallel belts. The
+ * unconverted material is returned to the belt, so this recipe carries
+ * only the net material consumption in the production graph.
+ */
+function readFormations(projectors: Record<string, RawFormationProjector>) {
+  const formations = new Map<
+    string,
+    Pick<AutoRecipe, "facilityId" | "inputs" | "outputs" | "craftingTime" | "formulaGroupId" | "fixedInput" | "facilitiesPerRun"> & { sourceFormationIds: string[] }
+  >();
+  if (Object.keys(projectors).length === 0) return formations;
+  const combinations = readJson<Record<string, { sourceFormationIds: string[]; targetFormationId: string }>>(
+    tablePath("FactoryFormationCombinationTable"),
+  );
+  const transfers = readJson<Record<string, RawFormationTransfer>>(tablePath("FactoryFormationTransferTable"));
+  const { facFormationEffectInterval } = readJson<{ facFormationEffectInterval: number }>(tablePath("FactoryConst"));
+  const craftingTime = facFormationEffectInterval / 1000;
+  const beltItemsPerMinute = 30;
+  for (const transfer of Object.values(transfers)) {
+    const sources = Object.values(combinations).find(
+      (entry) => entry.targetFormationId === transfer.formationId,
+    )?.sourceFormationIds ?? [transfer.formationId];
+    const projector = Object.entries(projectors).find(([, entry]) =>
+      entry.ranges.length === 1 && sources.every((id) => entry.selectableFormationIds.includes(id)),
+    );
+    if (!projector) continue;
+    const [facilityId, config] = projector;
+    const { width, depth } = config.ranges[0];
+    const parallelBelts = Math.min(width, depth);
+    for (const [index, chance] of transfer.transferChances.entries()) {
+      const level = index + 1;
+      const facilitiesPerRun = sources.length * level;
+      const converted =
+        (parallelBelts * beltItemsPerMinute * craftingTime * chance) /
+        (60 * 10000);
+      formations.set(`formation_${transfer.formationId}_${transfer.toItemId}_${level}`, {
+        facilityId,
+        inputs: [
+          { itemId: transfer.fromItemId, amount: converted },
+          { itemId: config.consumeItem, amount: facilitiesPerRun * config.consumeRate * craftingTime / 60 },
+        ],
+        outputs: [{ itemId: transfer.toItemId, amount: converted }],
+        craftingTime,
+        fixedInput: config.consumeItem,
+        facilitiesPerRun,
+        sourceFormationIds: sources,
+        formulaGroupId: `group_${facilityId}_${transfer.formationId.replaceAll("_", "-")}`,
+      });
+    }
+  }
+  return formations;
+}
+
 interface RawMachineRecipe {
   id: string;
   machineId: string;
   ingredients?: Array<{ group?: Array<{ id: string; count?: number }> }>;
   outcomes?: Array<{ group?: Array<{ id: string; count?: number }> }>;
+  byproduct?: { id: string; count: number; prob: number };
   progressRound: number;
   formulaGroupId?: string;
   /** Hash-id localization handle for the recipe's display name. */
@@ -84,6 +165,7 @@ export interface AutoRecipe {
    * deliberately omits them).
    */
   formulaDescId?: string;
+  combinedFormulaDescIds?: string[];
   /** Provenance — only `"machine-craft"` recipes have `formulaGroupId`. */
   source: "machine-craft" | "fluid-consume";
   /**
@@ -92,6 +174,10 @@ export interface AutoRecipe {
    * emits the field for env-gated recipes.
    */
   gasEnv?: number;
+  fixedInput?: string;
+  independentOutputs?: boolean;
+  outputLoadGroups?: number[];
+  facilitiesPerRun?: number;
 }
 
 export interface AutoModeled {
@@ -145,7 +231,8 @@ export function computeAutoModeled(): AutoModeled {
   );
 
   // 1. Facility set: machineCraft.machineId ∪ allowlist ∪ fluidConsume keys.
-  const autoFacilityIds = new Set<string>(GROUP_A_ALLOWLIST);
+  const projectorTable = readFormationProjectors();
+  const autoFacilityIds = readPortOnlyFacilities(projectorTable);
   for (const r of Object.values(machineCraft)) {
     if (r.machineId) autoFacilityIds.add(r.machineId);
   }
@@ -155,22 +242,298 @@ export function computeAutoModeled(): AutoModeled {
 
   // 2. Recipes: machine-craft entries whose machineId ∈ facility set.
   const autoRecipes: AutoRecipe[] = [];
+  const formationsByRecipe = readFormations(projectorTable);
+  const bipolarLanes = new Map<string, Array<{ recipe: AutoRecipe; sourceModes: string[] }>>();
   for (const r of Object.values(machineCraft)) {
     if (!r.machineId || !autoFacilityIds.has(r.machineId)) continue;
+    const formation = formationsByRecipe.get(r.id);
+    // Upstream lists these recipes under the balancer for display.
+    if (r.id.startsWith("formation_") && !formation) continue;
+    const outputs = flattenGroups(r.outcomes);
+    if (r.byproduct?.id && r.byproduct.prob > 0) {
+      // A craft rolls either its primary outcome or the byproduct.
+      const chance = r.byproduct.prob / 100;
+      for (const output of outputs) output.amount *= 1 - chance;
+      outputs.push({ itemId: r.byproduct.id, amount: r.byproduct.count * chance });
+    }
     const recipe: AutoRecipe = {
       id: r.id,
       inputs: flattenGroups(r.ingredients),
-      outputs: flattenGroups(r.outcomes),
+      outputs,
       facilityId: r.machineId,
       craftingTime: r.progressRound,
       formulaGroupId: r.formulaGroupId,
       formulaDescId: r.formulaDesc?.id,
       source: "machine-craft",
+      ...formation,
     };
     if (typeof r.gasEnv === "number" && r.gasEnv !== 0) {
       recipe.gasEnv = r.gasEnv;
     }
     autoRecipes.push(recipe);
+    if (!formation || !formation.facilitiesPerRun || formation.facilitiesPerRun > 2) continue;
+    for (const [facilityId, projector] of Object.entries(projectorTable)) {
+      if (projector.ranges.length !== 2 ||
+          !formation.sourceFormationIds.every((id) => projector.selectableFormationIds.includes(id))) continue;
+      const [firstRange, secondRange] = projector.ranges;
+      const firstLanes = Math.min(firstRange.width, firstRange.depth);
+      const secondLanes = Math.min(secondRange.width, secondRange.depth);
+      if (firstLanes !== secondLanes) continue;
+      // A second forge rotated 180° and translated by the sum of
+      // the two offsets swaps the projected squares. Both squares
+      // gain a second projection without using the same forge origin.
+      if (formation.facilitiesPerRun === 2 &&
+          firstRange.x + secondRange.x === 0 && firstRange.z + secondRange.z === 0) continue;
+      const baseRange = projectorTable[formation.facilityId].ranges[0];
+      const baseLanes = Math.min(baseRange.width, baseRange.depth);
+      const converted = formation.outputs[0].amount * (firstLanes + secondLanes) / baseLanes;
+      const bipolar: AutoRecipe = {
+        ...recipe,
+        id: `${r.id}_${facilityId}`,
+        facilityId,
+        formulaGroupId: `group_${facilityId}_normal`,
+        inputs: [
+          { itemId: formation.inputs[0].itemId, amount: converted },
+          { itemId: projector.consumeItem, amount: formation.facilitiesPerRun * projector.consumeRate * formation.craftingTime / 60 },
+        ],
+        outputs: [{ itemId: formation.outputs[0].itemId, amount: converted }],
+        fixedInput: projector.consumeItem,
+      };
+      // Two level-one L/T sets have the same yield as one level-two
+      // L/T set. Keep the overlapping layout when it enables E-Arrays.
+      if (formation.facilitiesPerRun === 1 || formation.sourceFormationIds.length > 1) {
+        autoRecipes.push(bipolar);
+      }
+      const key = `${facilityId}:${formation.facilitiesPerRun}`;
+      const lanes = bipolarLanes.get(key) ?? [];
+      lanes.push({ recipe: bipolar, sourceModes: formation.sourceFormationIds });
+      bipolarLanes.set(key, lanes);
+    }
+  }
+
+  for (const lanes of bipolarLanes.values()) {
+    lanes.sort((a, b) => a.recipe.id.localeCompare(b.recipe.id));
+    for (const [index, { recipe: first, sourceModes }] of lanes.entries()) {
+      for (const { recipe: second, sourceModes: otherModes } of lanes.slice(index + 1)) {
+        if (first.outputs[0].itemId === second.outputs[0].itemId) continue;
+        if (first.facilitiesPerRun === 2 && sourceModes.length === 1 && otherModes.length === 1) continue;
+        const shareCapacity = sourceModes.length === otherModes.length &&
+          sourceModes.every((mode) => otherModes.includes(mode));
+        const fraction = shareCapacity ? 1 : 0.5;
+        autoRecipes.push({
+          ...first,
+          id: `${first.id}_and_${second.outputs[0].itemId}`,
+          inputs: [
+            { ...first.inputs[0], amount: first.inputs[0].amount * fraction },
+            { ...second.inputs[0], amount: second.inputs[0].amount * fraction },
+            first.inputs[1],
+          ],
+          outputs: [
+            { ...first.outputs[0], amount: first.outputs[0].amount * fraction },
+            { ...second.outputs[0], amount: second.outputs[0].amount * fraction },
+          ],
+          independentOutputs: true,
+          outputLoadGroups: shareCapacity ? [0, 0] : undefined,
+          formulaDescId: undefined,
+          combinedFormulaDescIds: [first.formulaDescId, second.formulaDescId]
+            .filter((id): id is string => id !== undefined),
+        });
+      }
+    }
+  }
+
+  const singleAreaRecipes = autoRecipes.filter((recipe) => formationsByRecipe.has(recipe.id));
+  const sourceModesByArea = new Map(singleAreaRecipes.map((recipe) => [
+    recipe.id, formationsByRecipe.get(recipe.id)!.sourceFormationIds,
+  ]));
+  const recipesByArray = new Map<string, AutoRecipe>();
+  const mixedAreas: AutoRecipe[] = [];
+  for (const recipe of singleAreaRecipes) {
+    const key = `${recipe.formulaGroupId}:${recipe.facilitiesPerRun}`;
+    const other = recipesByArray.get(key);
+    if (!other) {
+      recipesByArray.set(key, recipe);
+      continue;
+    }
+    const mixed = {
+      ...other,
+      id: `${other.id}_with_${recipe.outputs[0].itemId}`,
+      inputs: [other.inputs[0], recipe.inputs[0], other.inputs[1]],
+      outputs: [other.outputs[0], recipe.outputs[0]],
+      independentOutputs: true,
+      outputLoadGroups: [0, 0],
+      formulaDescId: undefined,
+      combinedFormulaDescIds: [other.formulaDescId, recipe.formulaDescId]
+        .filter((id): id is string => id !== undefined),
+    };
+    mixedAreas.push(mixed);
+    sourceModesByArea.set(mixed.id, sourceModesByArea.get(other.id)!);
+  }
+  autoRecipes.push(...mixedAreas);
+  const arrayRecipes = [...singleAreaRecipes, ...mixedAreas];
+  const levelOneAreas = arrayRecipes.filter((recipe) => recipe.facilitiesPerRun === 1);
+  const scaleArea = (recipe: AutoRecipe, lanes: number) => {
+    const original = projectorTable[recipe.facilityId].ranges[0];
+    const scale = lanes / Math.min(original.width, original.depth);
+    return {
+      inputs: recipe.inputs.filter(({ itemId }) => itemId !== recipe.fixedInput)
+        .map((item) => ({ ...item, amount: item.amount * scale })),
+      outputs: recipe.outputs.map((item) => ({ ...item, amount: item.amount * scale })),
+    };
+  };
+  for (const [facilityId, projector] of Object.entries(projectorTable)) {
+    if (projector.ranges.length !== 2) continue;
+    const [firstRange, secondRange] = projector.ranges;
+    for (const [index, first] of levelOneAreas.entries()) {
+      for (const second of levelOneAreas.slice(index + 1)) {
+        if (first.formulaGroupId === second.formulaGroupId ||
+            !(first.independentOutputs || second.independentOutputs)) continue;
+        const modes = [first, second].flatMap((recipe) => sourceModesByArea.get(recipe.id)!);
+        if (!modes.every((mode) => projector.selectableFormationIds.includes(mode))) continue;
+        const areas = [
+          scaleArea(first, Math.min(firstRange.width, firstRange.depth)),
+          scaleArea(second, Math.min(secondRange.width, secondRange.depth)),
+        ];
+        autoRecipes.push({
+          ...first,
+          id: `${first.id}_${facilityId}_and_${second.id}`,
+          facilityId,
+          formulaGroupId: `group_${facilityId}_normal`,
+          inputs: [
+            ...areas.flatMap((area) => area.inputs),
+            { itemId: projector.consumeItem, amount: projector.consumeRate * first.craftingTime / 60 },
+          ],
+          outputs: areas.flatMap((area) => area.outputs),
+          fixedInput: projector.consumeItem,
+          independentOutputs: true,
+          outputLoadGroups: areas.flatMap((area, group) => area.outputs.map(() => group)),
+          formulaDescId: undefined,
+          combinedFormulaDescIds: [first, second].flatMap((recipe) =>
+            recipe.combinedFormulaDescIds ?? (recipe.formulaDescId ? [recipe.formulaDescId] : []),
+          ),
+        });
+      }
+    }
+  }
+  const overlappedMixedAreas = mixedAreas.filter((recipe) => recipe.facilitiesPerRun === 2);
+  for (const [facilityId, projector] of Object.entries(projectorTable)) {
+    if (projector.ranges.length !== 2) continue;
+    const [first, second] = projector.ranges;
+    const lanes = Math.min(first.width, first.depth);
+    if (lanes !== Math.min(second.width, second.depth) ||
+        first.x * second.x + first.z * second.z !== 0 ||
+        first.x ** 2 + first.z ** 2 !== second.x ** 2 + second.z ** 2 ||
+        first.x ** 2 + first.z ** 2 <= Math.max(first.width, first.depth) ** 2) continue;
+    const directMixedAreas = mixedAreas.filter((recipe) => recipe.facilitiesPerRun === 1);
+    for (const center of overlappedMixedAreas) {
+      const centerModes = sourceModesByArea.get(center.id)!;
+      if (centerModes.length !== 2 || !centerModes.every((mode) => projector.selectableFormationIds.includes(mode))) continue;
+      const sidePairs = overlappedMixedAreas
+        .filter((side) => sourceModesByArea.get(side.id)!.length === 1)
+        .map((side) => [side]);
+      // Face the first slots toward one common square. The other slots
+      // then point to distinct squares on opposite sides of the overlap.
+      sidePairs.push(directMixedAreas.filter((side) =>
+        sourceModesByArea.get(side.id)!.every((mode) => centerModes.includes(mode)),
+      ));
+      for (const sides of sidePairs) {
+        if (sides.length === 0 || !sides.every((side) =>
+          sourceModesByArea.get(side.id)!.every((mode) => projector.selectableFormationIds.includes(mode)),
+        )) continue;
+        const areaRecipes = [center, ...sides];
+        const areas = areaRecipes.map((recipe) => scaleArea(recipe, lanes));
+        autoRecipes.push({
+          ...center,
+          id: `${center.id}_${facilityId}_and_${sides.map(({ id }) => id).join("_and_")}`,
+          facilityId,
+          formulaGroupId: `group_${facilityId}_normal`,
+          inputs: [
+            ...areas.flatMap((area) => area.inputs),
+            { itemId: projector.consumeItem, amount: 2 * projector.consumeRate * center.craftingTime / 60 },
+          ],
+          outputs: areas.flatMap((area) => area.outputs),
+          fixedInput: projector.consumeItem,
+          outputLoadGroups: areas.flatMap((area, group) => area.outputs.map(() => group)),
+          combinedFormulaDescIds: areaRecipes.flatMap((recipe) => recipe.combinedFormulaDescIds ?? []),
+        });
+      }
+    }
+  }
+  const centralArrays = arrayRecipes.filter((recipe) =>
+    recipe.facilitiesPerRun === 4 && sourceModesByArea.get(recipe.id)!.length === 1,
+  );
+  const sideArrays = arrayRecipes.filter((recipe) =>
+    recipe.facilitiesPerRun === 2 && sourceModesByArea.get(recipe.id)!.length === 2,
+  );
+  for (const [facilityId, projector] of Object.entries(projectorTable)) {
+    if (projector.ranges.length !== 2) continue;
+    const [a, b] = projector.ranges;
+    if (a.width !== b.width || a.depth !== b.depth || a.width !== a.depth) continue;
+    const radiusSquared = a.x ** 2 + a.z ** 2;
+    if (radiusSquared === 0 || radiusSquared !== b.x ** 2 + b.z ** 2 ||
+        a.x * b.x + a.z * b.z !== 0) continue;
+
+    // Four forges point into the central square. Pair their second
+    // projections in two opposite corners by reversing the main and
+    // side slots on alternating forges. Each corner gets two layers.
+    for (const center of centralArrays) {
+      if (center.independentOutputs && sourceModesByArea.get(center.id)!
+        .every((mode) => projector.selectableFormationIds.includes(mode))) {
+        const side = arrayRecipes.find((recipe) =>
+          recipe.facilitiesPerRun === 2 && recipe.independentOutputs &&
+          recipe.formulaGroupId === center.formulaGroupId,
+        );
+        if (side) {
+          const centerArea = scaleArea(center, a.width);
+          const sideAreas = scaleArea(side, 2 * a.width);
+          autoRecipes.push({
+            ...center,
+            id: `${center.id}_${facilityId}_same_mode`,
+            facilityId,
+            formulaGroupId: `group_${facilityId}_normal`,
+            inputs: [
+              ...centerArea.inputs.map((item, index) => ({
+                ...item,
+                amount: item.amount + sideAreas.inputs[index].amount,
+              })),
+              { itemId: projector.consumeItem, amount: 4 * projector.consumeRate * center.craftingTime / 60 },
+            ],
+            outputs: centerArea.outputs.map((item, index) => ({
+              ...item,
+              amount: item.amount + sideAreas.outputs[index].amount,
+            })),
+            fixedInput: projector.consumeItem,
+          });
+        }
+      }
+      for (const side of sideArrays) {
+        const sources = [
+          ...sourceModesByArea.get(center.id)!,
+          ...sourceModesByArea.get(side.id)!,
+        ];
+        if (!sources.every((id) => projector.selectableFormationIds.includes(id))) continue;
+        const areaLanes = Math.min(a.width, a.depth);
+        const areas = [scaleArea(center, areaLanes), scaleArea(side, 2 * areaLanes)];
+        autoRecipes.push({
+          ...center,
+          id: `${center.id}_${facilityId}_with_${side.outputs.map(({ itemId }) => itemId).join("_and_")}`,
+          facilityId,
+          formulaGroupId: `group_${facilityId}_normal`,
+          inputs: [
+            ...areas.flatMap((area) => area.inputs),
+            { itemId: projector.consumeItem, amount: 4 * projector.consumeRate * center.craftingTime / 60 },
+          ],
+          outputs: areas.flatMap((area) => area.outputs),
+          fixedInput: projector.consumeItem,
+          independentOutputs: true,
+          outputLoadGroups: areas.flatMap((area, group) => area.outputs.map(() => group)),
+          formulaDescId: undefined,
+          combinedFormulaDescIds: [center, side].flatMap((recipe) =>
+            recipe.combinedFormulaDescIds ?? (recipe.formulaDescId ? [recipe.formulaDescId] : []),
+          ),
+        });
+      }
+    }
   }
 
   // 3. Synthesised fluid-consume recipes (one per building × liquid).

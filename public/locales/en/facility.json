@@ -7,9 +7,12 @@
   "gas_reactor_1": "Gas Reactor Globe",
   "grinder_1": "Shredding Unit",
   "liquid_clean_gate_1": "Sewage Inlet",
-  "liquid_cleaner_1": "Water Treatment Unit",
+  "liquid_cleaner_1": "Waste Treatment Unit",
   "liquid_purifier_1": "Purification Unit",
   "loader_1": "Depot Loader",
+  "magic_balancer_1": "Forge of Equilibrium",
+  "magic_spawner_1": "Forge of Luminance",
+  "magic_spawner_2": "Bipolar Forge of Luminance",
   "mix_pool_1": "Reactor Crucible",
   "mix_pool_2": "Expanded Crucible",
   "planter_1": "Planting Unit",
@@ -25,5 +28,6 @@
   "unloader_1": "Depot Unloader",
   "vaporizer_1": "Gas Dispersing Unit",
   "winder_1": "Gearing Unit",
+  "wonder_supply_port_1": "Rebuilding Supply Port",
   "xiranite_oven_1": "Forge of the Sky"
 }

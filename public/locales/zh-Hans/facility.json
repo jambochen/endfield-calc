@@ -7,9 +7,12 @@
   "gas_reactor_1": "气体反应炉",
   "grinder_1": "粉碎机",
   "liquid_clean_gate_1": "污水接入口",
-  "liquid_cleaner_1": "废水处理机",
+  "liquid_cleaner_1": "废料处理机",
   "liquid_purifier_1": "提纯机",
   "loader_1": "仓库存货口",
+  "magic_balancer_1": "平衡炉",
+  "magic_spawner_1": "明晦炉",
+  "magic_spawner_2": "分影明晦炉",
   "mix_pool_1": "反应池",
   "mix_pool_2": "扩容反应池",
   "planter_1": "种植机",
@@ -25,5 +28,6 @@
   "unloader_1": "仓库取货口",
   "vaporizer_1": "气体散布机",
   "winder_1": "装备原件机",
+  "wonder_supply_port_1": "重建供应端口",
   "xiranite_oven_1": "天有洪炉"
 }

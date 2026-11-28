@@ -35,9 +35,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { idToEnumKey } from "./lib/codegen";
+import { computeFactoryDomains } from "./lib/domains";
 import { readJsonWithHashIdsAsStrings, toLF, writeStable } from "./lib/io";
 import { LANG_MAP, loadI18nTable, writeNameBundle } from "./lib/locales";
-import { GROUP_A_ALLOWLIST } from "./lib/modeled-sets";
+import { readPortOnlyFacilities } from "./lib/modeled-sets";
 import { DATA_DIR, ensureDataDir, REPO_ROOT, tablePath } from "./lib/paths";
 import { isPipedItem } from "./lib/phase";
 
@@ -384,6 +385,8 @@ interface ExtractResult {
 }
 
 function extractFacilityData(): ExtractResult {
+  const factoryDomains = computeFactoryDomains().map((domain) => domain.id);
+  const portOnlyFacilities = readPortOnlyFacilities();
   // Pre-quote hash-bearing ids in ItemTable so `name.id` parses as a string.
   const factoryBuildingTable = readJsonWithHashIdsAsStrings<
     Record<string, RawFactoryBuilding>
@@ -482,7 +485,7 @@ function extractFacilityData(): ExtractResult {
           `${id}: recipe-machineId building emitted with empty buffers (no buffer bindings in any mode group).`,
         );
       }
-    } else if (GROUP_A_ALLOWLIST.has(id)) {
+    } else if (portOnlyFacilities.has(id)) {
       buffersIn = synthBuffersFromPorts(raw.inputPorts);
       buffersOut = synthBuffersFromPorts(raw.outputPorts);
     } else {
@@ -532,19 +535,16 @@ function extractFacilityData(): ExtractResult {
         : mixPool.regular
       : undefined;
 
-    // domains: union of placeDomains (hard) + recommendDomains (soft).
-    // Place entries come first; recommend-only entries are appended in
-    // original order; duplicates dropped.
+    // Placement is broader than production for facilities such as pumps.
+    // Use the recommended production domains within the placement scope.
     const placeDomains = raw.placeDomains ?? [];
     const recommendDomains = raw.recommendDomains ?? [];
-    const seen = new Set<string>();
-    const domains: string[] = [];
-    for (const d of [...placeDomains, ...recommendDomains]) {
-      if (!seen.has(d)) {
-        seen.add(d);
-        domains.push(d);
-      }
-    }
+    const allowedDomains = factoryDomains.filter(
+      (domain) => placeDomains.length === 0 || placeDomains.includes(domain),
+    );
+    const productionDomains = allowedDomains.filter((domain) => recommendDomains.includes(domain));
+    const selectedDomains = productionDomains.length ? productionDomains : allowedDomains;
+    const domains = selectedDomains.length === factoryDomains.length ? [] : selectedDomains;
 
     const entry: Facility = {
       id,

@@ -259,13 +259,13 @@ const producibleRaws: ReadonlySet<ItemId> = new Set(
 
 const MAX_TARGETS = 12;
 
-// Items that are mandatory byproducts and must be disposed of (consumed by a disposal recipe).
-// When a production recipe generates these as a byproduct, the disposal recipe is automatically included.
-const forcedDisposalItems = new Set<ItemId>([
-  "item_liquid_sewage",
-  "item_liquid_xiranite_lowpoly",
-  "item_liquid_xiranite_poly",
-]);
+// Balance byproducts accepted by Waste Treatment. Its generated recipes
+// carry the game's accepted-fluid list, including piped gas.
+const forcedDisposalItems = new Set<ItemId>(
+  generatedRecipes
+    .filter((recipe) => recipe.facilityId === FacilityId.LIQUID_CLEANER_1 && recipe.outputs.length === 0)
+    .flatMap((recipe) => recipe.inputs.map(({ itemId }) => itemId)),
+);
 
 /**
  * Facilities whose recipes bypass the recipe-reachability chain check.

@@ -76,6 +76,7 @@ export type MetastorageFlow = {
 export type FlowData = {
   itemDemands: Map<ItemId, number>;
   recipeFacilityCounts: Map<RecipeId, number>;
+  effectiveRecipes?: ReadonlyMap<RecipeId, Recipe>;
   metastorageFlows: MetastorageFlow[];
   /**
    * Per-item vent/mine draw (items/min) for `producibleRaws` — the value

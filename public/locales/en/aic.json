@@ -53,7 +53,7 @@
       "name": "Liquid Refining"
     },
     "tech_jinlong_2_liquid_cleaner_1": {
-      "name": "Water Treatment Unit"
+      "name": "Waste Treatment"
     },
     "tech_jinlong_2_xiranite_oven_amount_2": {
       "name": "Forge Expansion II"
@@ -85,6 +85,21 @@
     "tech_jinlong_4_liquid_purifier_mode_1": {
       "name": "Gas Purification"
     },
+    "tech_jinlong_4_magic_balancer_1": {
+      "name": "L/T Equilibrium"
+    },
+    "tech_jinlong_4_magic_spwaner_1_heng": {
+      "name": "L/T Stacking"
+    },
+    "tech_jinlong_4_magic_spwaner_1_hui": {
+      "name": "Expansion: Turbid"
+    },
+    "tech_jinlong_4_magic_spwaner_1_ming": {
+      "name": "Forge Ignition"
+    },
+    "tech_jinlong_4_magic_spwaner_2": {
+      "name": "Forge Bipolarity"
+    },
     "tech_jinlong_4_shaper_mode_2": {
       "name": "Pneumatic Moulding"
     },
@@ -96,6 +111,12 @@
     },
     "tech_jinlong_4_vaporizer_1": {
       "name": "Gas Dispersal"
+    },
+    "tech_jinlong_4_wonder_supply_port_1": {
+      "name": "Rebuilding Supply"
+    },
+    "tech_jinlong_4_xiranite_oven_amount_4": {
+      "name": "Forge Expansion V"
     },
     "tech_tundra_1_cmpt_1": {
       "name": "Parts Fitting"

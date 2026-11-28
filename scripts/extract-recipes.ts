@@ -88,6 +88,14 @@ function fmtRecipe(r: AutoRecipe): string {
   if (typeof r.gasEnv === "number") {
     lines.push(`    gasEnv: ${r.gasEnv},`);
   }
+  if (r.fixedInput) {
+    lines.push(`    fixedInput: ItemId.${idToEnumKey(r.fixedInput)},`);
+  }
+  if (r.facilitiesPerRun && r.facilitiesPerRun > 1) {
+    lines.push(`    facilitiesPerRun: ${r.facilitiesPerRun},`);
+  }
+  if (r.independentOutputs) lines.push("    independentOutputs: true,");
+  if (r.outputLoadGroups) lines.push(`    outputLoadGroups: [${r.outputLoadGroups.join(", ")}],`);
   lines.push("  }");
   return lines.join("\n");
 }
@@ -139,10 +147,11 @@ export function run(): void {
     let resolved = 0;
     let missing = 0;
     for (const r of sorted) {
-      if (!r.formulaDescId) continue;
-      const name = i18n[r.formulaDescId];
-      if (typeof name === "string" && name.length > 0) {
-        bundle[r.id] = name;
+      const hashes = r.combinedFormulaDescIds ?? (r.formulaDescId ? [r.formulaDescId] : []);
+      if (hashes.length === 0) continue;
+      const names = hashes.map((hash) => i18n[hash]);
+      if (names.every((name) => typeof name === "string" && name.length > 0)) {
+        bundle[r.id] = names.join(" / ");
         resolved++;
       } else {
         missing++;

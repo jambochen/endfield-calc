@@ -53,7 +53,7 @@
       "name": "액체 제련"
     },
     "tech_jinlong_2_liquid_cleaner_1": {
-      "name": "오염수 처리"
+      "name": "폐기물 처리"
     },
     "tech_jinlong_2_xiranite_oven_amount_2": {
       "name": "화로 확장 II"
@@ -85,6 +85,21 @@
     "tech_jinlong_4_liquid_purifier_mode_1": {
       "name": "기체 정제"
     },
+    "tech_jinlong_4_magic_balancer_1": {
+      "name": "명회 균형"
+    },
+    "tech_jinlong_4_magic_spwaner_1_heng": {
+      "name": "명회 중첩"
+    },
+    "tech_jinlong_4_magic_spwaner_1_hui": {
+      "name": "회형 확장"
+    },
+    "tech_jinlong_4_magic_spwaner_1_ming": {
+      "name": "명회로 점화"
+    },
+    "tech_jinlong_4_magic_spwaner_2": {
+      "name": "명회 분화"
+    },
     "tech_jinlong_4_shaper_mode_2": {
       "name": "기체 보조 성형"
     },
@@ -96,6 +111,12 @@
     },
     "tech_jinlong_4_vaporizer_1": {
       "name": "기체 분산"
+    },
+    "tech_jinlong_4_wonder_supply_port_1": {
+      "name": "재건 공급"
+    },
+    "tech_jinlong_4_xiranite_oven_amount_4": {
+      "name": "화로 확장 V"
     },
     "tech_tundra_1_cmpt_1": {
       "name": "부품 제작"

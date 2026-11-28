@@ -142,6 +142,10 @@ describe("computeAvailableFacilities — live game catalog", () => {
     FacilityId.TRANSMUTER_1,
     FacilityId.TRANSMUTER_2,
     FacilityId.VAPORIZER_1,
+    FacilityId.MAGIC_BALANCER_1,
+    FacilityId.MAGIC_SPAWNER_1,
+    FacilityId.MAGIC_SPAWNER_2,
+    FacilityId.WONDER_SUPPLY_PORT_1,
   ]);
 
   test("game-data snapshot: Facility.domains is in sync with the expected Wuling-only set", () => {

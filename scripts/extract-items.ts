@@ -39,6 +39,7 @@
  *
  * Run: `pnpm run extract:items`
  */
+import { existsSync } from "node:fs";
 import * as path from "node:path";
 
 import { idToEnumKey } from "./lib/codegen";
@@ -113,10 +114,18 @@ import { ItemId } from "../types/constants";
 export const items: Item[] = [
 `;
   const body = items.map(fmtItem).join("\n") + "\n";
+  const missingIcons = items
+    .filter(({ id }) => !existsSync(path.join(REPO_ROOT, "public", "images", "items", `${id}.png`)))
+    .map(({ id }) => `  ItemId.${idToEnumKey(id)},`)
+    .join("\n");
+  const iconGuard = missingIcons ? `  if (itemsWithoutIcons.has(item.id)) return;\n` : "";
+  const missingIconBlock = missingIcons
+    ? `const itemsWithoutIcons = new Set<ItemId>([\n${missingIcons}\n]);\n\n`
+    : "";
   const footer = `];
 
-items.forEach((item) => {
-  item.iconUrl = \`\${import.meta.env.BASE_URL}images/items/\${item.id}.png\`;
+${missingIconBlock}items.forEach((item) => {
+${iconGuard}  item.iconUrl = \`\${import.meta.env.BASE_URL}images/items/\${item.id}.png\`;
 });
 `;
   return header + body + footer;

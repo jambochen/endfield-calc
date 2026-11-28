@@ -448,7 +448,7 @@ export function buildBipartiteGraph(
  * `graph` in place. See `buildBipartiteGraph` for the rationale.
  *
  * Performance: O((D × R) + cascade) where D = number of forced-disposal
- * items in the graph (≤ |forcedDisposalItems|, today 3) and R = total
+ * items in the graph (≤ |forcedDisposalItems|) and R = total
  * recipes. Trivial at our scale.
  */
 function injectDisposalRecipesIntoGraph(

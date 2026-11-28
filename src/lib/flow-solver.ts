@@ -452,7 +452,7 @@ export async function calculateFlows(
   const rawByproduct = new Map<ItemId, number>();
   for (const [recipeId, fc] of result.facilityCounts.entries()) {
     if (fc <= 0) continue;
-    const recipe = maps.recipeMap.get(recipeId)!;
+    const recipe = result.effectiveRecipes.get(recipeId) ?? maps.recipeMap.get(recipeId)!;
     for (const input of recipe.inputs) {
       const consumed = calcRate(input.amount, recipe.craftingTime) * fc;
       itemDemands.set(
@@ -484,6 +484,7 @@ export async function calculateFlows(
     flowData: {
       itemDemands,
       recipeFacilityCounts: result.facilityCounts,
+      effectiveRecipes: result.effectiveRecipes,
       metastorageFlows: buildMetastorageFlows(metastorageImports, result),
       rawSupplyRates: result.rawSupplyRates,
     },
