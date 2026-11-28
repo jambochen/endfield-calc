@@ -1,60 +1,25 @@
-# Contributing to Endfield Tool
+# Contributing to Endfield Calc
 
-Thank you for your interest in contributing! This is a small community project, and we welcome all contributions.
+Fork the repository and open a pull request from a topic branch. Use the existing commit prefixes `Add:`, `Fix:`, `Update:` and `Refactor:`. For a bug report, describe how to reproduce it, what you expected and what happened.
 
-## Quick Start
+## Game data
 
-1. **Fork** the repository
-2. **Clone** your fork: `git clone https://github.com/YOUR_USERNAME/endfield-calc.git`
-3. **Create a branch**: `git checkout -b feature/your-feature-name`
-4. **Make your changes** and test locally
-5. **Commit**: `git commit -m "Add: brief description of your changes"`
-6. **Push**: `git push origin feature/your-feature-name`
-7. **Open a Pull Request** on GitHub
+For the calculator’s 1.5 refresh (`3c5104c`), use EndfieldData `6e7185011c8e` and EndfieldAssets `cbca0c6e46d0`. From the calculator checkout, compare the submodule revisions before regenerating. Older tables can drop valid items and recipes.
 
-## What Can You Contribute?
+```sh
+git -C ../endfield-data-extract submodule status
+pnpm run extract:all
+git diff -- src public
+```
 
-- 🐛 **Bug fixes**: Found a calculation error or UI issue? Fix it!
-- ✨ **New features**: Have an idea for improvement? Implement it!
-- 📝 **Documentation**: Improve README, add comments, or write guides
-- 🌐 **Translations**: Add or improve language support in `src/i18n.ts`
-- 📊 **Data updates**: Keep items/recipes/facilities data current
+The scripts read the two submodules under `../endfield-data-extract/`. Set `ENDFIELD_DATA_DIR` or `ENDFIELD_ASSETS_DIR` for another layout. The 1.5 refresh kept the previous mining caps because it lacked a matching `TotalFactoryRegions.json`. Without that scene, the full refresh reports the skipped stage and keeps the checked-in caps. To regenerate the caps, run `pnpm run extract:raw-caps`. This command fails if the scene is missing.
 
-## Development Guidelines
+For icons, run `extract:ids`, `extract:icons`, then `extract:item-colors` with `pnpm run`. Set `ENDFIELD_IMAGES_DIR` to use a separate sprite export. Run `pnpm run extract:url-codes` when updating the share-code registries. Individual extraction commands are listed in [package.json](package.json).
 
-### Code Style
-- Use TypeScript for type safety
-- Follow existing code patterns and formatting
-- Add comments for complex logic (in English)
-- Keep components small and focused
+## Translations
 
-### Commit Messages
-Use clear, descriptive messages:
-- `Add: new feature description`
-- `Fix: bug description`
-- `Update: what was updated`
-- `Refactor: what was refactored`
+Edit interface text in `public/locales/`. Regenerate game names from game data. For namespace ownership, new keys and official terminology, see the [translation guide](.claude/rules/i18n.md).
 
-## Reporting Issues
+## Before a pull request
 
-Found a bug or have a suggestion? [Open an issue](https://github.com/JamboChen/endfield-calc/issues) with:
-- Clear description of the problem/suggestion
-- Steps to reproduce (for bugs)
-- Screenshots if applicable
-- Your browser/environment info (if relevant)
-
-## Questions?
-
-- Join our [Discord](https://discord.gg/6V7CupPwb6) for discussions
-- Check existing issues before opening a new one
-- Feel free to ask questions in your PR
-
-## Code of Conduct
-
-- Be respectful and constructive
-- Focus on the project, not personal matters
-- Help create a welcoming environment for everyone
-
----
-
-**Note**: By contributing, you agree that your contributions will be licensed under the MIT License.
+Run `pnpm lint`, `pnpm vitest run` and `pnpm build`. Check `pnpm knip` for newly unused exports. For data updates, review the generated diff for unexpected removals. Contributions use the project’s [MIT license](LICENSE).
