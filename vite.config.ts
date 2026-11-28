@@ -39,7 +39,7 @@ function copyHighsWasm(): Plugin {
       const destWasm = path.resolve(outDir, "assets/highs.wasm");
       if (!fs.existsSync(srcWasm)) {
         throw new Error(
-          `[copy-highs-wasm] source WASM missing: ${srcWasm} — run 'bun install' first.`,
+          `[copy-highs-wasm] source WASM missing: ${srcWasm} — run 'pnpm install' first.`,
         );
       }
       fs.mkdirSync(path.dirname(destWasm), { recursive: true });

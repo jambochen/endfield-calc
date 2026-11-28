@@ -16,7 +16,7 @@ pnpm run lint                # ESLint
 pnpm vitest run              # Run all Vitest tests
 pnpm vitest run <path>       # Run a single test file
 pnpm run knip                # Detect unused code/exports
-pnpm run extract:all         # Run every extractor in dependency order (recommended)
+pnpm run extract:all         # Refresh game tables and any available scene data
 pnpm run extract:ids         # Refresh src/types/constants.ts (Item/Recipe/FacilityId enums) + orphan-guard
 pnpm run extract:facilities  # Refresh src/data/facilities.ts + public/locales/{lang}/facility.json
 pnpm run extract:recipes     # Refresh src/data/recipes.ts + public/locales/{lang}/recipe.json
@@ -28,10 +28,14 @@ pnpm run extract:structures  # Refresh src/data/region-subsystems.ts + public/lo
 pnpm run extract:aic         # Refresh src/data/aic-plans.ts + public/locales/{lang}/{aic,domain}.json
 pnpm run extract:raw-caps    # Refresh src/data/raw-caps.ts (per-region max mining output, derived from the game data)
 pnpm run extract:item-colors # Refresh src/data/item-colors.ts from public/images/items/*.png — STANDALONE, not in extract:all (icons are manually curated); re-run when icons change
+pnpm run extract:url-codes   # Append IDs to the share-code registries
+pnpm run baseline-bench      # Time three solver scenarios
 pnpm run extract:icons       # Sync missing item/facility icons from the game's icon assets — STANDALONE; run extract:ids first, then extract:item-colors after
 ```
 
-Game-data refresh: point the extractor at your local game data (it falls back to a built-in default if unset). Note: the extraction toolchain is **intentionally untracked** (gitignored — it stays out of the repo), so the `extract:*` commands only work on a machine that has the private toolchain; every file stamped AUTO-GENERATED can only be regenerated there. `extract:item-colors` is the exception: it reads committed icons, needs no data dir, and is therefore not part of `extract:all`.
+Run the extraction scripts from this checkout with pnpm. Node uses the project’s Vite configuration to load TypeScript. By default the scripts read tables from `../endfield-data-extract/EndfieldData` and assets from `../endfield-data-extract/EndfieldAssets`. Override either root with `ENDFIELD_DATA_DIR` or `ENDFIELD_ASSETS_DIR`, or point `ENDFIELD_IMAGES_DIR` directly at the sprite export.
+
+The calculator’s 1.5 refresh (`3c5104c`) corresponds to EndfieldData `6e7185011c8e` and the September 2 sprite export `cbca0c6e46d0`. Compare `git -C ../endfield-data-extract submodule status` with these revisions before regenerating. The 1.5 refresh retained the previous mining caps pending a matching `TotalFactoryRegions.json` scene export. When that file is absent, `extract:all` reports the skipped stage and retains the committed caps. Run `extract:raw-caps` directly to require scene data.
 
 ## Cardinal rules (always apply)
 

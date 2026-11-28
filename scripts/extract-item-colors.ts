@@ -264,7 +264,7 @@ function extractIconColor(pngPath: string): IconColor {
 
 // Not exported: unlike the extract-all family, nothing orchestrates this
 // script — it runs standalone via `pnpm run extract:item-colors`.
-function run(): void {
+export function run(): void {
   const itemEnum = parseEnumBlock(CONSTANTS_PATH, "ItemId");
   const enumIds = new Set(itemEnum.entries.map((e) => e.value));
 
@@ -356,5 +356,3 @@ function run(): void {
     for (const id of missingIcons) console.log(`    - ${id}`);
   }
 }
-
-if (import.meta.main) run();
