@@ -25,6 +25,7 @@ import {
   metastorageExports,
   metastorageSources,
   rawAvailabilityByDomain,
+  defaultRawCapsByDomain,
 } from "@/data";
 import type {
   Facility,
@@ -667,6 +668,25 @@ describe("metastorage with real data (Wuling ← Valley IV)", () => {
     // Issue-cited examples: common items cost 1, Buck Capsule (B) 20.
     expect(realRoute.itemCosts.get(ItemId.ITEM_ORIGINIUM_ENR_POWDER)).toBe(1);
     expect(realRoute.itemCosts.get(ItemId.ITEM_BOTTLED_REC_HP_2)).toBe(20);
+  });
+
+  test("copper Xiranite Hui at 6/min retains its within-budget route", async () => {
+    const plan = await calculateProductionPlan(
+      [{ itemId: ItemId.ITEM_COPPER_XIRANITE_HUI, rate: 6 }],
+      items, recipes, facilities,
+      {
+        rawMaterials: wulingRaws,
+        rawCaps: defaultRawCapsByDomain.get(DomainId.DOMAIN_2),
+        metastorageRoutes: [realRoute],
+      },
+    );
+    expect(plan.lpStatus).toBe("ok");
+    expect(plan.warnings).toHaveLength(0);
+    expect(plan.metastorageImports).toHaveLength(1);
+    const [selected] = plan.metastorageImports;
+    expect(selected.itemId).toBe(ItemId.ITEM_PLANT_MOSS_ENR_POWDER_1);
+    expect(selected.ratePerMinute).toBeCloseTo(24, 3);
+    expect(selected.ttvUsedPerMinute).toBeLessThanOrEqual(realRoute.ttvBudgetPerMinute);
   });
 
   test("quartz glass at Wuling is import-only and arrives via the route", async () => {
