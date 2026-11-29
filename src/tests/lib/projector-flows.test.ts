@@ -89,3 +89,16 @@ test.each([
   expect(computeNodeByproducts(productionNode, items).map(({ item, rate }) => [item.id, rate]))
     .toEqual([[ItemId.ITEM_COPPER_MING, expect.closeTo(12, 3)]]);
 });
+
+test("layout reserves the displayed co-output rows on individual forge cards", async () => {
+  const { getLayoutedElements } = await import("@/lib/layout");
+  const plan = await calculateProductionPlan(targets, items, roster, facilities, { rawMaterials });
+  const flow = mapPlanToFlowBinFusedSeparated(plan, items, roster, facilities, targetRates);
+  const card = flow.nodes.find(n => n.id.includes(mixed))!;
+  for (const aligned of [false, true]) {
+    const layout = await getLayoutedElements(flow.nodes, flow.edges, "RIGHT", aligned);
+    const placed = layout.nodes.find(n => n.id === card.id)!;
+    // One co-output adds a name, a rate line and a top margin to the card.
+    expect(placed.height).toBeGreaterThanOrEqual(169);
+  }
+});

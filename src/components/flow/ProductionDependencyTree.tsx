@@ -85,6 +85,7 @@ function isExportFormat(v: string): v is ExportFormat {
   return (EXPORT_FORMATS as readonly string[]).includes(v);
 }
 
+const FLOW_MIN_ZOOM = 0.01;
 const CONTENT_PADDING = 0.1; // 10% padding around nodes
 
 /** Below this zoom, edge labels fade out (spotlit/hovered edges exempt). */
@@ -435,7 +436,7 @@ export default function ProductionDependencyTree({
       bounds,
       pane.width,
       pane.height,
-      0.1,
+      FLOW_MIN_ZOOM,
       1.5,
       0.2,
     );
@@ -931,12 +932,12 @@ export default function ProductionDependencyTree({
           fitView={!mountRestore}
           fitViewOptions={{
             padding: 0.2,
-            minZoom: 0.1,
+            minZoom: FLOW_MIN_ZOOM,
             maxZoom: 1.5,
           }}
           // Without this, the Controls fit-view button bottoms out at the
           // default minZoom (0.5) and cannot actually fit large graphs.
-          minZoom={0.1}
+          minZoom={FLOW_MIN_ZOOM}
           proOptions={{ hideAttribution: true }}
         >
           <Background variant={BackgroundVariant.Dots} gap={12} size={1} />

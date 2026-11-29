@@ -1,4 +1,5 @@
 import { type Node, type Edge, Position } from "@xyflow/react";
+import { computeNodeByproducts } from "./plan-helpers";
 import type { FlowProductionNode } from "@/types";
 
 interface ElkNode {
@@ -169,9 +170,7 @@ async function laneEngine(
 }
 
 const NODE_DIMENSIONS = {
-  RAW_MATERIAL_NODE: { width: 208, height: 125 },
-  PRODUCTION_NODE: { width: 208, height: 125 },
-  PRODUCTION_NODE_PARTIAL: { width: 208, height: 157 },
+  PRODUCTION_NODE: { width: 208, height: 150 },
   TARGET_NODE: { width: 208, height: 160 },
   DISPOSAL_NODE: { width: 208, height: 160 },
 } as const;
@@ -200,22 +199,19 @@ function getNodeDimensions(node: Node): { width: number; height: number } {
   if (node.type === "productionNode") {
     const prodNode = node as FlowProductionNode;
 
-    // Raw material pickups + Metastorage import sources share the
-    // compact external-source card dimensions.
-    if (isRawMaterialNode(node)) {
-      const isPartialLoad =
-        "isPartialLoad" in prodNode.data && prodNode.data.isPartialLoad;
-      return isPartialLoad
-        ? NODE_DIMENSIONS.PRODUCTION_NODE_PARTIAL
-        : NODE_DIMENSIONS.RAW_MATERIAL_NODE;
-    }
-
-    // Check if it's separated mode with partial load
-    const isPartialLoad =
-      "isPartialLoad" in prodNode.data && prodNode.data.isPartialLoad;
-    return isPartialLoad
-      ? NODE_DIMENSIONS.PRODUCTION_NODE_PARTIAL
-      : NODE_DIMENSIONS.PRODUCTION_NODE;
+    const { productionNode: content, items } = prodNode.data;
+    const byproducts = computeNodeByproducts(content, items);
+    // CustomProductionNode renders a name and rate for each co-output,
+    // then optional status rows below them. Reserve those rows in ELK and
+    // in the alignment pass, which both use this same bounding box.
+    const partial = "isPartialLoad" in prodNode.data && prodNode.data.isPartialLoad;
+    let height = NODE_DIMENSIONS.PRODUCTION_NODE.height + 35 * byproducts.length;
+    if (partial) height += 32;
+    if (content.binSisterRecipeIds?.length) height += 20;
+    if (content.bin?.internalItems.length) height += 32;
+    if (content.catalyst) height += 32;
+    if (content.prefillCandidates?.length) height += 32;
+    return { width: NODE_DIMENSIONS.PRODUCTION_NODE.width, height };
   }
 
   // Fallback

@@ -628,7 +628,7 @@ function AppContent() {
         onOpenSettings={handleOpenSettings}
       />
 
-      <div className="flex-1 flex gap-4 min-h-0">
+      <div className={`flex-1 flex gap-4 ${!isPortrait && activeTab === "tree" ? "min-h-96" : "min-h-0"}`}>
         <div className={isPortrait ? "hidden" : "contents"}>
               <LeftPanel
                 targets={targets}
