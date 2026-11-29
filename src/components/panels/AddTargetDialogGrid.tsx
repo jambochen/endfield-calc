@@ -530,7 +530,7 @@ type ItemCellProps = {
    */
   metastorageUnlockable?: boolean;
   onToggle: (itemId: ItemId) => void;
-  onDoubleClick: (itemId: ItemId) => void;
+  onDoubleClick: () => void;
   /** Called on click when `locked` — routes to Settings instead of queueing. */
   onLockedClick?: (itemId: ItemId) => void;
 };
@@ -589,7 +589,7 @@ const ItemCell = memo(function ItemCell({
         if (e.detail === 1) onToggle(item.id);
       }}
       onDoubleClick={() => {
-        if (!locked) onDoubleClick(item.id);
+        if (!locked) onDoubleClick();
       }}
       disabled={isDisabled}
       title={tileHint ?? getItemName(item)}
