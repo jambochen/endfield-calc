@@ -177,58 +177,13 @@ function displayRecipesById(plan: ProductionDependencyGraph, recipes: readonly R
   return byId;
 }
 
-/**
- * Map a production plan's `bins` to React Flow nodes/edges with
- * one node per bin (bin-fused view). Suitable for merged Recipe View
- * when the "Show buildings" toggle is on (default).
- */
-export function mapPlanToFlowBinFused(
+/** Decide folds before allocating edges so hidden producers and redirected inputs agree. */
+function planTargetFolds(
   plan: ProductionDependencyGraph,
-  items: Item[],
-  recipes: readonly Recipe[],
-  facilities: Facility[],
-  targetRates?: Map<ItemId, number>,
-  ceilMode = false,
-): {
-  nodes: (FlowProductionNode | FlowTargetNode | FlowDisposalNode | FlowPowerNode | FlowEnvNode)[];
-  edges: Edge[];
-} {
-  const flowNodes: FlowProductionNode[] = [];
-  const targetSinkNodes: FlowTargetNode[] = [];
-  const disposalSinkNodes: (FlowDisposalNode | FlowPowerNode | FlowEnvNode)[] = [];
-  const flowEdges: Edge[] = [];
-  let edgeIdCounter = 0;
-
-  const itemById = new Map(items.map((i) => [i.id, i] as const));
-  const recipeById = displayRecipesById(plan, recipes);
-  const facilityById = new Map(facilities.map((f) => [f.id, f] as const));
+  recipeById: ReadonlyMap<RecipeId, Recipe>,
+  view: "recipe" | "facility",
+) {
   const targetItemIds = new Set(plan.targets);
-
-  // Watts-per-bank lookup for power-generation (Thermal Bank burn)
-  // recipes — set on the plan's recipe nodes by the calculator. Power
-  // bins share the disposal classification / allocation flow entirely
-  // (both are consumer sinks with the same `disposal-<recipeId>` node
-  // ids); only the emitted card differs.
-  const powerGenerationFor = (recipeId: RecipeId): number | undefined => {
-    const node = plan.nodes.get(recipeId);
-    return node?.type === "recipe" ? node.powerGeneration : undefined;
-  };
-  // Env sinks (1.4 Gas Dispersing Units) share the same disposal
-  // classification / `disposal-<recipeId>` ids / allocation flow;
-  // `envSupport` (the supplied env id) is checked BEFORE
-  // `powerGeneration` when emitting the card.
-  const envSupportFor = (recipeId: RecipeId): number | undefined => {
-    const node = plan.nodes.get(recipeId);
-    return node?.type === "recipe" ? node.envSupport : undefined;
-  };
-
-  // Visible Metastorage imports. A region can receive the same item
-  // from MULTIPLE source regions, so this is a flat list (one node per
-  // (source, item) via `createMetastorageSourceId`), not a by-item map.
-  // `importedItemIds` drives the singleton-terminal fold guard below:
-  // the fold must NOT trigger for an imported target (the sink needs
-  // real inbound edges from BOTH the local bin and each import source;
-  // an embed can only represent one supply).
   const visibleImports = plan.metastorageImports.filter(
     (imp) => imp.ratePerMinute > MIN_VISIBLE_RATE_PER_MIN,
   );
@@ -236,8 +191,6 @@ export function mapPlanToFlowBinFused(
     visibleImports.map((imp) => imp.itemId),
   );
 
-  // Skip disposal bins from regular production-node emission; they
-  // become disposal sink nodes below.
   const isDisposalBin = (bin: Bin): boolean => {
     if (bin.recipeIds.length !== 1) return false;
     const recipe = recipeById.get(bin.recipeIds[0]);
@@ -251,37 +204,6 @@ export function mapPlanToFlowBinFused(
     else productionBins.push(bin);
   }
 
-  // Identify "singleton-terminal" bins: bins whose sole purpose is to
-  // produce a target item with no other consumers in the plan. These
-  // are folded into the target sink's embedded productionInfo
-  // (matching `merged-mapper.ts`' `isRecipeTerminal` behaviour) — the
-  // bin's input edges route directly to the target sink so the
-  // visualisation looks identical to bf=0 for simple A→B chains.
-  //
-  // Detection happens BEFORE building producer/consumer maps so the
-  // bin→sink redirect is baked into map construction. The alternative
-  // — building maps with skipped-bin entries that get retroactively
-  // dropped — leaves phantom state in the data structures that several
-  // isolated-node bugs traced back to.
-  //
-  // Conditions (all must hold):
-  //   1. The bin hosts a single recipe (no grouping).
-  //   2. The bin has exactly one external output.
-  //   3. That output is a target item.
-  //   4. The bin is the sole producer of the target (no other
-  //      production bin lists this item in `externalOutputs`).
-  //   5. The target's only consumer is its own target sink (no
-  //      production bin's `externalInputs` lists it, no disposal
-  //      bin's recipe consumes it).
-  //
-  // Condition 5 is stricter than `isRecipeTerminal` (which permits
-  // disposal of the primary output). The stricter rule keeps disposal
-  // edges intact — a disposal sink consuming the primary would dangle
-  // if we skipped the bin.
-  const singletonTerminalBinIds = new Set<BinId>();
-  // Maps bin.id -> sink id. Sink ids are not BinIds (they're synthetic
-  // mapper-side identifiers built from target item ids), so values stay
-  // plain string.
   const sinkByBinId = new Map<BinId, string>();
   const singletonTerminalBinByTargetItem = new Map<ItemId, Bin>();
   for (const bin of productionBins) {
@@ -317,10 +239,60 @@ export function mapPlanToFlowBinFused(
       return r?.inputs.some((i) => i.itemId === outputItemId) ?? false;
     });
     if (disposalConsumer) continue;
-    singletonTerminalBinIds.add(bin.id);
+    // Facility View keeps an individual card for each placed building.
+    if (view === "facility" && placedBuildings(bin.buildingCount) !== 1) continue;
     sinkByBinId.set(bin.id, createTargetSinkId(outputItemId));
     singletonTerminalBinByTargetItem.set(outputItemId, bin);
   }
+  return { targetItemIds, visibleImports, productionBins, disposalBins, sinkByBinId, singletonTerminalBinByTargetItem };
+}
+
+/**
+ * Map a production plan's `bins` to React Flow nodes/edges with
+ * one node per bin (bin-fused view). Suitable for merged Recipe View
+ * when the "Show buildings" toggle is on (default).
+ */
+export function mapPlanToFlowBinFused(
+  plan: ProductionDependencyGraph,
+  items: Item[],
+  recipes: readonly Recipe[],
+  facilities: Facility[],
+  targetRates?: Map<ItemId, number>,
+  ceilMode = false,
+): {
+  nodes: (FlowProductionNode | FlowTargetNode | FlowDisposalNode | FlowPowerNode | FlowEnvNode)[];
+  edges: Edge[];
+} {
+  const flowNodes: FlowProductionNode[] = [];
+  const targetSinkNodes: FlowTargetNode[] = [];
+  const disposalSinkNodes: (FlowDisposalNode | FlowPowerNode | FlowEnvNode)[] = [];
+  const flowEdges: Edge[] = [];
+  let edgeIdCounter = 0;
+
+  const itemById = new Map(items.map((i) => [i.id, i] as const));
+  const recipeById = displayRecipesById(plan, recipes);
+  const facilityById = new Map(facilities.map((f) => [f.id, f] as const));
+
+  // Watts-per-bank lookup for power-generation (Thermal Bank burn)
+  // recipes — set on the plan's recipe nodes by the calculator. Power
+  // bins share the disposal classification / allocation flow entirely
+  // (both are consumer sinks with the same `disposal-<recipeId>` node
+  // ids); only the emitted card differs.
+  const powerGenerationFor = (recipeId: RecipeId): number | undefined => {
+    const node = plan.nodes.get(recipeId);
+    return node?.type === "recipe" ? node.powerGeneration : undefined;
+  };
+  // Env sinks (1.4 Gas Dispersing Units) share the same disposal
+  // classification / `disposal-<recipeId>` ids / allocation flow;
+  // `envSupport` (the supplied env id) is checked BEFORE
+  // `powerGeneration` when emitting the card.
+  const envSupportFor = (recipeId: RecipeId): number | undefined => {
+    const node = plan.nodes.get(recipeId);
+    return node?.type === "recipe" ? node.envSupport : undefined;
+  };
+
+  const { targetItemIds, visibleImports, productionBins, disposalBins, sinkByBinId, singletonTerminalBinByTargetItem } =
+    planTargetFolds(plan, recipeById, "recipe");
 
   // Per-item producer-bin and consumer-bin lookups built from the bins'
   // external I/O. A bin appears as a producer for each item in its
@@ -351,7 +323,7 @@ export function mapPlanToFlowBinFused(
   const producersByItem = new Map<ItemId, ProducerEntry[]>();
   const consumersByItem = new Map<ItemId, ConsumerEntry[]>();
   for (const bin of productionBins) {
-    const skipped = singletonTerminalBinIds.has(bin.id);
+    const skipped = sinkByBinId.has(bin.id);
     // Skip producer registration for singleton-terminal bins: their
     // output → target-sink edge would be redundant with the embed.
     if (!skipped) {
@@ -450,7 +422,7 @@ export function mapPlanToFlowBinFused(
 
   // Emit production-bin nodes.
   for (const bin of productionBins) {
-    if (singletonTerminalBinIds.has(bin.id)) continue;
+    if (sinkByBinId.has(bin.id)) continue;
     const headline = pickBinHeadlineOutput(bin, items, recipes, targetItemIds);
     const facility = facilityById.get(bin.facilityId);
     if (!facility) continue;
@@ -869,7 +841,6 @@ export function mapPlanToFlowBinFusedSeparated(
   const itemById = new Map(items.map((i) => [i.id, i] as const));
   const recipeById = displayRecipesById(plan, recipes);
   const facilityById = new Map(facilities.map((f) => [f.id, f] as const));
-  const targetItemIds = new Set(plan.targets);
 
   // Watts-per-bank lookup for power-generation bins — same rule as the
   // Recipe View path above.
@@ -886,22 +857,8 @@ export function mapPlanToFlowBinFusedSeparated(
     return node?.type === "recipe" ? node.envSupport : undefined;
   };
 
-  // Visible Metastorage imports (flat list — one node per (source,
-  // item); a region can receive the same item from multiple sources).
-  // `importedItemIds` lets the singleton-terminal fold below bail for
-  // imported targets (same rationale as the Recipe View path above).
-  const visibleImports = plan.metastorageImports.filter(
-    (imp) => imp.ratePerMinute > MIN_VISIBLE_RATE_PER_MIN,
-  );
-  const importedItemIds = new Set<ItemId>(
-    visibleImports.map((imp) => imp.itemId),
-  );
-
-  const isDisposalBin = (bin: Bin): boolean => {
-    if (bin.recipeIds.length !== 1) return false;
-    const recipe = recipeById.get(bin.recipeIds[0]);
-    return !!recipe && recipe.outputs.length === 0;
-  };
+  const { targetItemIds, visibleImports, productionBins, disposalBins, sinkByBinId, singletonTerminalBinByTargetItem } =
+    planTargetFolds(plan, recipeById, "facility");
 
   // Building instance id: `${bin.id}-bldg${idx}`. We avoid the existing
   // `${recipeId}-f${idx}` convention because bin-instance != recipe-instance
@@ -983,69 +940,12 @@ export function mapPlanToFlowBinFusedSeparated(
     catalyst?: CatalystUpkeep;
   };
 
-  // Classify bins: production (recipes with outputs) vs disposal
-  // (recipes with no outputs). Done up front so singleton-terminal
-  // detection can use both sets.
-  const productionBins: Bin[] = [];
-  const disposalBins: Bin[] = [];
-  for (const bin of plan.bins) {
-    if (isDisposalBin(bin)) disposalBins.push(bin);
-    else productionBins.push(bin);
-  }
-
-  // Identify "singleton-terminal" bins. Same 5 conditions as the
-  // merged bin-fused mapper above (single recipe, single external
-  // output, target item, sole producer, target sink is the sole
-  // consumer), with one extra gate for Facility View:
-  // `Math.max(1, Math.ceil(bin.buildingCount)) === 1`. Multi-building
-  // targets fall through to per-building emission. Detection runs
-  // before map build for the same reason as in the merged path —
-  // baking the bin→sink redirect in avoids phantom-state bugs.
-  const singletonTerminalBinIds = new Set<string>();
-  const sinkByBinId = new Map<string, string>();
-  const singletonTerminalBinByTargetItem = new Map<ItemId, Bin>();
-  for (const bin of productionBins) {
-    if (bin.recipeIds.length !== 1) continue;
-    if (bin.externalOutputs.length !== 1) continue;
-    if (placedBuildings(bin.buildingCount) !== 1) continue;
-    const outputItemId = bin.externalOutputs[0].itemId;
-    if (!targetItemIds.has(outputItemId)) continue;
-    // Producible-raw targets (Xiragen et al.) are dual-sourced (vent +
-    // transmuter); their producer must NOT fold into the sink so the
-    // transmuter renders as a real node feeding the sink alongside the
-    // vent pickup — matching the merged + separated views.
-    const outFoldNode = plan.nodes.get(outputItemId);
-    if (outFoldNode?.type === "item" && outFoldNode.rawSupplyRate !== undefined)
-      continue;
-    // Metastorage supplies this target too — keep the bin's instances
-    // so the sink gets real edges from both supplies.
-    if (importedItemIds.has(outputItemId)) continue;
-    const otherProducer = productionBins.some(
-      (b) =>
-        b.id !== bin.id &&
-        b.externalOutputs.some((o) => o.itemId === outputItemId),
-    );
-    if (otherProducer) continue;
-    const productionConsumer = productionBins.some((b) =>
-      b.externalInputs.some((i) => i.itemId === outputItemId),
-    );
-    if (productionConsumer) continue;
-    const disposalConsumer = disposalBins.some((b) => {
-      const r = recipeById.get(b.recipeIds[0]);
-      return r?.inputs.some((i) => i.itemId === outputItemId) ?? false;
-    });
-    if (disposalConsumer) continue;
-    singletonTerminalBinIds.add(bin.id);
-    sinkByBinId.set(bin.id, createTargetSinkId(outputItemId));
-    singletonTerminalBinByTargetItem.set(outputItemId, bin);
-  }
-
   // Build per-bin instance count and per-instance rates. Singleton-
   // terminal bins are excluded from instance emission entirely — their
   // single building's data is rendered via the target sink's embed.
   const productionInstances: BinInstance[] = [];
   for (const bin of productionBins) {
-    if (singletonTerminalBinIds.has(bin.id)) continue;
+    if (sinkByBinId.has(bin.id)) continue;
     const N = placedBuildings(bin.buildingCount);
     // Per-building rates: front-loaded uniform-mix split. The bin's
     // activity scale E ("effective building count", fractional, ≤ N)
@@ -1181,7 +1081,6 @@ export function mapPlanToFlowBinFusedSeparated(
   // Each skipped bin contributes its single building's worth of input
   // rate (N === 1 by the singleton-terminal detection gate).
   for (const bin of productionBins) {
-    if (!singletonTerminalBinIds.has(bin.id)) continue;
     const sinkId = sinkByBinId.get(bin.id);
     if (!sinkId) continue;
     for (const inp of bin.externalInputs) {
@@ -1483,7 +1382,7 @@ export function mapPlanToFlowBinFusedSeparated(
       const fac = facilityById.get(b.facilityId);
       if (!fac) continue;
       const total = Math.max(1, Math.ceil(b.buildingCount));
-      const hasNodes = !singletonTerminalBinIds.has(b.id);
+      const hasNodes = !sinkByBinId.has(b.id);
       for (let k = 0; k < total; k++) {
         out.push({
           facility: fac,

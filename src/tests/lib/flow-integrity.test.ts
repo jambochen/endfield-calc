@@ -13,7 +13,7 @@ import {
   metastorageSources,
   rawAvailabilityByDomain,
 } from "@/data";
-import { createMetastorageSourceId } from "@/lib/node-keys";
+import { createMetastorageSourceId, createTargetSinkId } from "@/lib/node-keys";
 import { filterPlanForDisplay } from "@/lib/plan-helpers";
 import { getTransportCount } from "@/lib/utils";
 import type {
@@ -191,6 +191,21 @@ describe("metastorage import flow integrity", () => {
       }
     });
   }
+
+  test("a mixed-supply target receives separate import and local edges in both bin views", () => {
+    const { plan, targetRates } = importPlans.get("dense originium powder (mixed import + local)")!;
+    const itemId = "item_originium_enr_powder" as ItemId;
+    const localBin = plan.bins.find(bin => bin.externalOutputs.some(output => output.itemId === itemId))!;
+    const importId = createMetastorageSourceId(DomainId.DOMAIN_1, itemId);
+    for (const [mapFlow, localId] of [
+      [mapPlanToFlowBinFused, localBin.id],
+      [mapPlanToFlowBinFusedSeparated, `${localBin.id}-bldg0`],
+    ] as const) {
+      const flow = mapFlow(plan, items, recipes, facilities, targetRates);
+      const inbound = flow.edges.filter(edge => edge.target === createTargetSinkId(itemId));
+      expect(inbound.map(edge => edge.source).sort()).toEqual([localId, importId].sort());
+    }
+  });
 
   test("synthetic mixed-supply intermediate keeps integrity in every view", async () => {
     // Iron nugget supplied by furnace (5/min) + import (25/min), both
