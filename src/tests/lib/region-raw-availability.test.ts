@@ -62,7 +62,7 @@ describe("rawAvailabilityByDomain — data shape", () => {
     );
   });
 
-  test("Wuling (domain_2) contains 4 solid raws + 2 liquid raws + 2 gas raws", () => {
+  test("Wuling (domain_2) has mining, gathering, farm, ranch and pump supplies", () => {
     const wulingSet = rawAvailabilityByDomain.get(DOMAIN_2);
     expect(wulingSet).toBeDefined();
     expect(wulingSet).toEqual(
@@ -71,6 +71,19 @@ describe("rawAvailabilityByDomain — data shape", () => {
         ItemId.ITEM_IRON_ORE,
         ItemId.ITEM_COPPER_ORE,
         ItemId.ITEM_MUCK_FECES_1,
+        ItemId.ITEM_CORP_BEAN_1,
+        ItemId.ITEM_CORP_CABBAGE_1,
+        ItemId.ITEM_CORP_CANOLAFLOWER_1,
+        ItemId.ITEM_CORP_MUSHROOM_1,
+        ItemId.ITEM_CORP_POTATO_1,
+        ItemId.ITEM_CORP_STRAWBERRY_1,
+        ItemId.ITEM_CORP_SUGARCANE_1,
+        ItemId.ITEM_CORP_TOMATO_1,
+        ItemId.ITEM_CORP_WHITEGOURD_1,
+        ItemId.ITEM_BYPRODUCT_BEAN_1,
+        ItemId.ITEM_BYPRODUCT_POTATO_1,
+        ItemId.ITEM_RANCH_MILK_1,
+        ItemId.ITEM_RANCH_MILK_2,
         ItemId.ITEM_LIQUID_WATER,
         ItemId.ITEM_LIQUID_ACID,
         // 1.4 gas vents — mineable by gas_pump_1 (Wuling-only).

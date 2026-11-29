@@ -14,6 +14,7 @@
 import { describe, test, expect } from "vitest";
 import { calculateProductionPlan } from "@/lib/calculator";
 import {
+  computeAvailableFacilities,
   computeRecipeAvailability,
   computeUnlockedFacilities,
   computeUnlockedModes,
@@ -24,6 +25,7 @@ import {
   recipes,
   facilities,
   bootstrapFacilities,
+  rawAvailabilityByDomain,
 } from "@/data";
 import { aicGroups, aicNodes } from "@/data/aic-plans";
 import type { AicTechId } from "@/types/aic";
@@ -31,6 +33,42 @@ import { DomainId } from "@/types/domain";
 import { FacilityId, ItemId, RecipeId } from "@/types/constants";
 
 import { ALL_RAWS } from "./utils";
+
+test("Wuling farm and ranch products reach the target picker and production planner", async () => {
+  const region = DomainId.DOMAIN_2;
+  const research = allResearched();
+  const unlocked = computeUnlockedFacilities(research, allDomainsActive());
+  const available = computeAvailableFacilities(unlocked, facilities, region);
+  const modes = computeUnlockedModes(research, unlocked);
+  const { availableRecipes } = computeRecipeAvailability(recipes, available, modes);
+  const rawMaterials = rawAvailabilityByDomain.get(region)!;
+  const { reachableItems, runnableRecipes } = computeRecipeReachability(
+    availableRecipes, rawMaterials, bootstrapFacilities,
+  );
+  const products = [
+    ItemId.ITEM_INGREDIENT_SUGAR_1, ItemId.ITEM_INGREDIENT_STARCH_1,
+    ItemId.ITEM_INGREDIENT_OIL_1, ItemId.ITEM_RANCH_FODDER_1,
+    ItemId.ITEM_RANCH_FODDER_2, ItemId.ITEM_INN_DRINK_2,
+    ItemId.ITEM_INN_DRINK_4, ItemId.ITEM_INN_DRINK_7, ItemId.ITEM_INN_DRINK_10,
+  ];
+  for (const item of products) expect(reachableItems.has(item), item).toBe(true);
+  const plan = await calculateProductionPlan(
+    products.map(itemId => ({ itemId, rate: 3 })), items, [...runnableRecipes],
+    facilities, { rawMaterials },
+  );
+  expect(plan.lpStatus).toBe("ok");
+  for (const item of products) {
+    expect(plan.nodes.get(item)).toMatchObject({ isRawMaterial: false, productionRate: expect.closeTo(3, 3) });
+  }
+  // Three sugar use one cane and the three bottled juices use three more.
+  for (const [itemId, rate] of [
+    [ItemId.ITEM_CORP_SUGARCANE_1, 4], [ItemId.ITEM_BYPRODUCT_BEAN_1, 1],
+    [ItemId.ITEM_BYPRODUCT_POTATO_1, 1], [ItemId.ITEM_RANCH_MILK_1, 3],
+    [ItemId.ITEM_RANCH_MILK_2, 3],
+  ] as const) {
+    expect(plan.nodes.get(itemId)).toMatchObject({ isRawMaterial: true, productionRate: expect.closeTo(rate, 3) });
+  }
+});
 
 test("Wuling unlocks the two array projectors through their own AIC research", () => {
   const projectorResearch = [

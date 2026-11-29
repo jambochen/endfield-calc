@@ -82,6 +82,23 @@ type RawSourceConfig = {
   ratePerMinute?: number;
 };
 
+// Wuling crops, harvest byproducts and ranch milk enter the factory from the depot.
+const wulingFarmInputs: ItemId[] = [
+  "item_corp_bean_1",
+  "item_corp_cabbage_1",
+  "item_corp_canolaflower_1",
+  "item_corp_mushroom_1",
+  "item_corp_potato_1",
+  "item_corp_strawberry_1",
+  "item_corp_sugarcane_1",
+  "item_corp_tomato_1",
+  "item_corp_whitegourd_1",
+  "item_byproduct_bean_1",
+  "item_byproduct_potato_1",
+  "item_ranch_milk_1",
+  "item_ranch_milk_2",
+];
+
 /**
  * Source-facility map for raw materials. Adding a new raw requires
  * picking the in-game building that supplies it:
@@ -106,6 +123,7 @@ type RawSourceConfig = {
  * disposal (excess byproduct routing) once raws have visible costs.
  */
 const rawMaterialSources = new Map<ItemId, RawSourceConfig>([
+  ...wulingFarmInputs.map((id) => [id, { sourceFacility: FacilityId.UNLOADER_1 }] as const),
   ["item_originium_ore", { sourceFacility: FacilityId.UNLOADER_1 }],
   ["item_quartz_sand", { sourceFacility: FacilityId.UNLOADER_1 }],
   ["item_iron_ore", { sourceFacility: FacilityId.UNLOADER_1 }],
@@ -124,16 +142,9 @@ const rawMaterialSources = new Map<ItemId, RawSourceConfig>([
  * layer receives the per-`currentDomain` set explicitly, and tests
  * construct their own raw sets when they need different semantics.
  *
- * Two distinct sourcing models, each with a different rule:
- *
- *   - **Solid raws** are tied to discrete in-world POIs (the
- *     `int_minerbase_*` interactive types). POI placements are
- *     scene-data, not exposed by the table-driven upstream dump, so
- *     no auto-extraction is possible. Hand-curated per region from
- *     observed in-game inventory:
- *       Valley IV (domain_1): originium, ferrium (iron), amethyst (quartz)
- *       Wuling    (domain_2): originium, ferrium (iron), cuprium (copper),
- *                             Burdo-Muck (gathered from Burdos)
+ *   - **Solid raws** enter via the depot. Valley IV supplies originium,
+ *     ferrium and amethyst. Wuling supplies originium, ferrium, cuprium,
+ *     gathered Burdo-Muck, and the farm and ranch goods listed above.
  *
  *   - **Liquid raws** are tied to pump deployability. Both `pump_1`
  *     and `pump_2` carry `Facility.domains: ["domain_2"]` (set in the
@@ -147,8 +158,7 @@ const rawMaterialSources = new Map<ItemId, RawSourceConfig>([
  *     mined by `gas_pump_1`, whose
  *     `Facility.domains` is likewise `["domain_2"]`. Unlike liquids
  *     they are node-capped — `defaultRawCapsByDomain` carries the
- *     per-region vent totals (280/min Xiragen, 40/min Inergen at max
- *     dev) — and therefore NOT costless in the LP. The same
+ *     per-region vent totals — and therefore NOT costless in the LP. The same
  *     drift-detection test covers `gas_pump_1.domains`.
  *
  * Invariants asserted by `region-raw-availability.test.ts`:
@@ -182,6 +192,7 @@ const rawAvailabilityByDomain: ReadonlyMap<DomainId, ReadonlySet<ItemId>> =
         "item_iron_ore",
         "item_copper_ore",
         "item_muck_feces_1",
+        ...wulingFarmInputs,
         "item_liquid_water",
         "item_liquid_acid",
         "item_gas_inert",
