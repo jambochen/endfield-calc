@@ -703,7 +703,7 @@ export function getRecipeOutputItemId(
  *
  * A recipe is terminal only if:
  *   1. Its primary output is a target item with no non-disposal consumers
- *   2. None of its OTHER outputs are consumed by non-disposal recipes
+ *   2. Its other outputs have no target sinks or recipe consumers
  *
  * This ensures multi-output recipes that participate in cycles (e.g.,
  * pool_xiranite_poly_1 producing both xiranite_poly and liquid_sewage)
@@ -729,12 +729,12 @@ export function isRecipeTerminal(
   });
   if (primaryIsConsumed) return false;
 
-  // No secondary output should be consumed by any recipe (including disposal).
-  // Disposal-consumed secondaries must keep the recipe node visible so the
-  // disposal edge has a source — otherwise the disposal sink ends up orphaned.
+  // Every secondary target or consumer needs a visible producer to connect to.
   const allOutputIds = getRecipeOutputItemIds(plan, recipeId);
   const hasSecondaryConsumer = allOutputIds.some((outId) => {
     if (outId === primaryOutputId) return false;
+    const output = plan.nodes.get(outId);
+    if (output?.type === "item" && output.isTarget) return true;
     return plan.edges.some((e) => {
       if (e.from !== outId) return false;
       return plan.nodes.get(e.to)?.type === "recipe";

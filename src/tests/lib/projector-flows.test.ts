@@ -1,0 +1,62 @@
+import { expect, test } from "vitest";
+import { facilities, items, recipes } from "@/data";
+import {
+  mapPlanToFlowBinFused,
+  mapPlanToFlowBinFusedSeparated,
+} from "@/components/mappers/bin-fused-mapper";
+import { mapPlanToFlowMerged } from "@/components/mappers/merged-mapper";
+import { calculateProductionPlan } from "@/lib/calculator";
+import { createTargetSinkId } from "@/lib/node-keys";
+import { computeNodeByproducts } from "@/lib/plan-helpers";
+import type { FlowNodeData } from "@/types/flow";
+import { ItemId, RecipeId } from "@/types/constants";
+
+const mixed = RecipeId.FORMATION_MAGIC_HUI_ITEM_COPPER_HUI_1_MAGIC_SPAWNER_2_AND_FORMATION_MAGIC_MING_ITEM_COPPER_MING_1_WITH_ITEM_XIRANITE_MING;
+const levelFour = RecipeId.FORMATION_MAGIC_MING_ITEM_COPPER_MING_4;
+const roster = recipes.filter((r) => r.id === mixed || r.id === levelFour);
+const targets = [
+  { itemId: ItemId.ITEM_COPPER_MING, rate: 12 },
+  { itemId: ItemId.ITEM_COPPER_HUI, rate: 6 },
+];
+const targetRates = new Map(targets.map(({ itemId, rate }) => [itemId, rate]));
+const rawMaterials = new Set([
+  ItemId.ITEM_COPPER_NUGGET, ItemId.ITEM_XIRANITE_POWDER, ItemId.ITEM_GAS_XIRANITE,
+]);
+
+test("a pinned L-Cuprium recipe leaves only the T-Cuprium lane active on the bipolar forge", async () => {
+  const plan = await calculateProductionPlan(targets, items, roster, facilities, {
+    rawMaterials,
+    recipeOverrides: new Map([[ItemId.ITEM_COPPER_MING, levelFour]]),
+  });
+  expect(plan.lpStatus).toBe("ok");
+  expect(plan.nodes.get(levelFour)).toMatchObject({ facilityCount: 4 });
+  expect(plan.nodes.get(mixed)).toMatchObject({
+    facilityCount: 1,
+    recipe: { outputs: [{ itemId: ItemId.ITEM_COPPER_HUI, amount: expect.closeTo(1, 3) }] },
+  });
+  expect(plan.nodes.get(ItemId.ITEM_GAS_XIRANITE)).toMatchObject({ productionRate: expect.closeTo(30, 3) });
+});
+
+test("the per-recipe view connects a shared forge to each of its target sinks", async () => {
+  const plan = await calculateProductionPlan(targets, items, roster, facilities, { rawMaterials });
+  const flow = mapPlanToFlowMerged(plan, items, facilities, targetRates);
+  for (const { itemId, rate } of targets) {
+    const edge = flow.edges.find((e) => e.source === mixed && e.target === createTargetSinkId(itemId));
+    expect(edge?.data?.flowRate).toBeCloseTo(rate, 3);
+  }
+});
+
+test.each([
+  ["Recipe View", mapPlanToFlowBinFused],
+  ["Facility View", mapPlanToFlowBinFusedSeparated],
+] as const)("%s shows a projector's loaded co-output and omits its idle lane", async (_, map) => {
+  const plan = await calculateProductionPlan(targets, items, roster, facilities, { rawMaterials });
+  const flow = map(plan, items, roster, facilities, targetRates);
+  const bin = plan.bins.find((b) => b.recipeIds.includes(mixed))!;
+  const card = flow.nodes.find((n) => n.id === bin.id || n.id === `${bin.id}-bldg0`)!;
+  const { productionNode } = card.data as FlowNodeData;
+  expect(productionNode.item.id).toBe(ItemId.ITEM_COPPER_HUI);
+  expect(productionNode.targetRate).toBeCloseTo(6, 3);
+  expect(computeNodeByproducts(productionNode, items).map(({ item, rate }) => [item.id, rate]))
+    .toEqual([[ItemId.ITEM_COPPER_MING, expect.closeTo(12, 3)]]);
+});

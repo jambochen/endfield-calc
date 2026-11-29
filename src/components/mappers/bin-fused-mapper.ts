@@ -165,6 +165,18 @@ function binCatalyst(
   return node?.type === "recipe" ? node.catalyst : undefined;
 }
 
+function displayRecipesById(plan: ProductionDependencyGraph, recipes: readonly Recipe[]) {
+  const byId = new Map(recipes.map((recipe) => [recipe.id, recipe]));
+  for (const node of plan.nodes.values()) {
+    // Projector lanes carry the solved rates. Burn and vaporizer recipes
+    // can be present only in the plan, outside the caller's recipe roster.
+    if (node.type === "recipe" && (node.recipe.fixedInput || !byId.has(node.recipeId))) {
+      byId.set(node.recipeId, node.recipe);
+    }
+  }
+  return byId;
+}
+
 /**
  * Map a production plan's `bins` to React Flow nodes/edges with
  * one node per bin (bin-fused view). Suitable for merged Recipe View
@@ -188,19 +200,9 @@ export function mapPlanToFlowBinFused(
   let edgeIdCounter = 0;
 
   const itemById = new Map(items.map((i) => [i.id, i] as const));
-  const recipeById = new Map(recipes.map((r) => [r.id, r] as const));
+  const recipeById = displayRecipesById(plan, recipes);
   const facilityById = new Map(facilities.map((f) => [f.id, f] as const));
   const targetItemIds = new Set(plan.targets);
-
-  // Plan-carried recipes may be absent from the caller's roster —
-  // Thermal Bank burn recipes ride the `powerSustain` option and bypass
-  // the App-layer `availableRecipes` filter. Seed them as fallbacks so
-  // bin classification (`isDisposalBin`) and sink emission resolve them.
-  plan.nodes.forEach((node) => {
-    if (node.type === "recipe" && !recipeById.has(node.recipeId)) {
-      recipeById.set(node.recipeId, node.recipe);
-    }
-  });
 
   // Watts-per-bank lookup for power-generation (Thermal Bank burn)
   // recipes — set on the plan's recipe nodes by the calculator. Power
@@ -865,18 +867,9 @@ export function mapPlanToFlowBinFusedSeparated(
   let edgeIdCounter = 0;
 
   const itemById = new Map(items.map((i) => [i.id, i] as const));
-  const recipeById = new Map(recipes.map((r) => [r.id, r] as const));
+  const recipeById = displayRecipesById(plan, recipes);
   const facilityById = new Map(facilities.map((f) => [f.id, f] as const));
   const targetItemIds = new Set(plan.targets);
-
-  // Seed plan-carried recipes absent from the caller's roster (burn
-  // recipes bypass `availableRecipes`) — same rule as the Recipe View
-  // path above.
-  plan.nodes.forEach((node) => {
-    if (node.type === "recipe" && !recipeById.has(node.recipeId)) {
-      recipeById.set(node.recipeId, node.recipe);
-    }
-  });
 
   // Watts-per-bank lookup for power-generation bins — same rule as the
   // Recipe View path above.

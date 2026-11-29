@@ -162,6 +162,35 @@ export function buildBipartiteGraph(
   };
 
   const visitedItems = new Set<ItemId>();
+  const activePins = new Map(
+    [...(recipeOverrides ?? [])].filter(([itemId, id]) =>
+      maps.recipeMap.get(id)?.outputs.some((output) => output.itemId === itemId),
+    ),
+  );
+
+  // A projector reached through one output may have an independently
+  // switchable lane for another. Apply that item's producer selection to
+  // the lane too, keeping its matching ingredient and capacity group aligned.
+  function selectOutputLanes(recipe: Recipe): Recipe {
+    if (!recipe.independentOutputs || (!activePins.size && !recipeConstraints?.size)) {
+      return recipe;
+    }
+    const keep = recipe.outputs.map(({ itemId }) => {
+      const pin = activePins.get(itemId);
+      return pin ? pin === recipe.id : !recipeConstraints?.get(itemId)?.has(recipe.id);
+    });
+    if (keep.every(Boolean)) return recipe;
+    const feeds = recipe.inputs.filter(({ itemId }) => itemId !== recipe.fixedInput);
+    return {
+      ...recipe,
+      inputs: [
+        ...feeds.filter((_, index) => keep[index]),
+        ...recipe.inputs.filter(({ itemId }) => itemId === recipe.fixedInput),
+      ],
+      outputs: recipe.outputs.filter((_, index) => keep[index]),
+      outputLoadGroups: recipe.outputLoadGroups?.filter((_, index) => keep[index]),
+    };
+  }
 
   function traverse(itemId: ItemId) {
     if (visitedItems.has(itemId)) return;
@@ -225,7 +254,8 @@ export function buildBipartiteGraph(
 
     // Add ALL surviving producers as recipe nodes and recurse on the
     // union of their inputs. Cycles are detected post-hoc by Tarjan SCC.
-    for (const producer of producers) {
+    for (const candidate of producers) {
+      const producer = graph.recipeNodes.get(candidate.id)?.recipe ?? selectOutputLanes(candidate);
       const facility = getOrThrow(
         maps.facilityMap,
         producer.facilityId,
