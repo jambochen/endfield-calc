@@ -177,6 +177,7 @@ export interface AutoRecipe {
   fixedInput?: string;
   independentOutputs?: boolean;
   outputLoadGroups?: number[];
+  chainEndLoadLoss?: number;
   facilitiesPerRun?: number;
 }
 
@@ -476,6 +477,7 @@ export function computeAutoModeled(): AutoModeled {
     // Four forges point into the central square. Pair their second
     // projections in two opposite corners by reversing the main and
     // side slots on alternating forges. Each corner gets two layers.
+    const modeName = (area: AutoRecipe) => sourceModesByArea.get(area.id)!.join("_");
     for (const center of centralArrays) {
       if (center.independentOutputs && sourceModesByArea.get(center.id)!
         .every((mode) => projector.selectableFormationIds.includes(mode))) {
@@ -486,6 +488,26 @@ export function computeAutoModeled(): AutoModeled {
         if (side) {
           const centerArea = scaleArea(center, a.width);
           const sideAreas = scaleArea(side, 2 * a.width);
+          // A straight chain of n opposed pairs has n-1 level-four interiors
+          // and two level-two endpoints. Charge both ends once per active
+          // chain: capacity = n * center + (both ends - center).
+          const endLoss = (centerArea.outputs[0].amount - sideAreas.outputs[0].amount) / centerArea.outputs[0].amount;
+          if (endLoss > 0 && radiusSquared > a.width ** 2) {
+            autoRecipes.push({
+              ...center,
+              id: `formation_${facilityId}_straight_chain_${modeName(center)}`,
+              facilityId,
+              formulaGroupId: `group_${facilityId}_normal`,
+              facilitiesPerRun: 2,
+              inputs: [
+                ...centerArea.inputs,
+                { itemId: projector.consumeItem, amount: 2 * projector.consumeRate * center.craftingTime / 60 },
+              ],
+              outputs: centerArea.outputs,
+              fixedInput: projector.consumeItem,
+              chainEndLoadLoss: endLoss,
+            });
+          }
           autoRecipes.push({
             ...center,
             id: `${center.id}_${facilityId}_same_mode`,
@@ -504,6 +526,52 @@ export function computeAutoModeled(): AutoModeled {
             })),
             fixedInput: projector.consumeItem,
           });
+        }
+      }
+      if (center.independentOutputs && radiusSquared > a.width ** 2) {
+        // Each corner receives two independently configured slots. Group
+        // corners of the same mode with the center when applicable, keeping
+        // one shared copper/Xiranite belt capacity per resulting mode.
+        const cornerModes = overlappedMixedAreas.filter(corner =>
+          sourceModesByArea.get(corner.id)!.every(mode => projector.selectableFormationIds.includes(mode)),
+        );
+        for (const [index, first] of cornerModes.entries()) {
+          for (const second of cornerModes.slice(index)) {
+            if (first.formulaGroupId === second.formulaGroupId &&
+                (first.formulaGroupId === center.formulaGroupId || sourceModesByArea.get(first.id)!.length === 2)) continue;
+            const areas = [center, first, second];
+            const groups = new Map<string | undefined, number>();
+            const products = new Map<string, { input: RecipeItemRef; output: RecipeItemRef; group: number }>();
+            for (const area of areas) {
+              const group = groups.get(area.formulaGroupId) ?? groups.size;
+              groups.set(area.formulaGroupId, group);
+              const scaled = scaleArea(area, a.width);
+              for (const [i, output] of scaled.outputs.entries()) {
+                const existing = products.get(output.itemId);
+                if (existing) {
+                  existing.input.amount += scaled.inputs[i].amount;
+                  existing.output.amount += output.amount;
+                } else {
+                  products.set(output.itemId, { input: scaled.inputs[i], output, group });
+                }
+              }
+            }
+            const flows = [...products.values()];
+            autoRecipes.push({
+              ...center,
+              id: `formation_${facilityId}_center_${modeName(center)}_corners_${modeName(first)}_and_${modeName(second)}`,
+              facilityId,
+              formulaGroupId: `group_${facilityId}_normal`,
+              inputs: [
+                ...flows.map(flow => flow.input),
+                { itemId: projector.consumeItem, amount: 4 * projector.consumeRate * center.craftingTime / 60 },
+              ],
+              outputs: flows.map(flow => flow.output),
+              fixedInput: projector.consumeItem,
+              outputLoadGroups: flows.map(flow => flow.group),
+              combinedFormulaDescIds: [...new Set(areas.flatMap(area => area.combinedFormulaDescIds ?? []))],
+            });
+          }
         }
       }
       for (const side of sideArrays) {

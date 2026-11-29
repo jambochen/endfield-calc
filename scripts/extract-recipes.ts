@@ -94,6 +94,7 @@ function fmtRecipe(r: AutoRecipe): string {
   if (r.facilitiesPerRun && r.facilitiesPerRun > 1) {
     lines.push(`    facilitiesPerRun: ${r.facilitiesPerRun},`);
   }
+  if (r.chainEndLoadLoss) lines.push(`    chainEndLoadLoss: ${r.chainEndLoadLoss},`);
   if (r.independentOutputs) lines.push("    independentOutputs: true,");
   if (r.outputLoadGroups) lines.push(`    outputLoadGroups: [${r.outputLoadGroups.join(", ")}],`);
   lines.push("  }");

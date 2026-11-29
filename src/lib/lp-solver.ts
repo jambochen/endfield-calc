@@ -701,6 +701,50 @@ function loadVariable(placedVariable: string, recipe: Recipe, inputIndex: number
   return recipe.independentOutputs ? `${load}_${inputIndex}` : load;
 }
 
+type ChainEnds = { placed: string; loads: string[]; link: string; loss: number };
+
+function provenInfeasible(result: HighsWrapperResult) {
+  return !result.feasible && (result.status === undefined || result.status === "infeasible" ||
+    result.status === "unboundedorinfeasible");
+}
+
+/** Apply the once-per-chain endpoint loss without imposing a maximum chain length. */
+async function solveWithChainEnds(model: LPModel, chains: ChainEnds[]): Promise<HighsWrapperResult> {
+  const relaxed = await highsSolve(model);
+  if (!relaxed.feasible || relaxed.bounded === false) return relaxed;
+
+  // The ordinary load row is a relaxation. If its optimum also fits the
+  // two ends of each nonempty chain, it is already an optimum of the real model.
+  const chain = chains.find(({ placed, loads, loss }) => {
+    const pairs = Number(relaxed[placed] ?? 0);
+    const load = loads.reduce((total, name) => total + Number(relaxed[name] ?? 0), 0);
+    return pairs > FACILITY_COUNT_EPSILON && load > pairs - loss + LP_EPSILON;
+  });
+  if (!chain) return relaxed;
+
+  // There are just two physical cases: pay the end loss or place zero pairs.
+  // Branch only on a violated chain (one per direct mode in game data).
+  const remaining = chains.filter(other => other !== chain);
+  const active = await solveWithChainEnds({
+    ...model,
+    constraints: { ...model.constraints, [chain.link]: { max: -chain.loss } },
+  }, remaining);
+  if (!active.feasible && !provenInfeasible(active)) return active;
+  if (active.feasible && active.result === relaxed.result) return active;
+
+  const off = `${chain.placed}_off`;
+  const inactive = await solveWithChainEnds({
+    ...model,
+    constraints: { ...model.constraints, [off]: { max: 0 } },
+    variables: {
+      ...model.variables,
+      [chain.placed]: { ...model.variables[chain.placed], [off]: 1 },
+    },
+  }, remaining);
+  if (!inactive.feasible) return provenInfeasible(inactive) ? active : inactive;
+  return active.feasible && active.result! <= inactive.result! ? active : inactive;
+}
+
 const buildModel = (
   input: LPInput,
   /**
@@ -726,6 +770,7 @@ const buildModel = (
   capToleranceOverride?: number,
 ): {
   model: LPModel;
+  chainEnds: ChainEnds[];
   recipeIndexMap: Map<string, RecipeId>;
   disposalDeficitSlackVarMap: Map<string, ItemId>;
   disposalSurplusSlackVarMap: Map<string, ItemId>;
@@ -768,6 +813,7 @@ const buildModel = (
   const variables: LPModel["variables"] = {};
   const recipeIndexMap = new Map<string, RecipeId>();
   const ints: Record<string, 1> = {};
+  const chainEnds: ChainEnds[] = [];
   input.recipes.forEach((recipe, idx) => {
     const varName = `x_${idx}`;
     variables[varName] = buildVariableCoefficients(
@@ -820,6 +866,14 @@ const buildModel = (
       placed[link] = -1;
       constraints[link] = { max: 0 };
       variables[loadName] = activity;
+    }
+    if (recipe.chainEndLoadLoss) {
+      chainEnds.push({
+        placed: varName,
+        loads: activities.map((_, index) => loadVariable(varName, recipe, index)),
+        link: `load_limit_${idx}_0`,
+        loss: recipe.chainEndLoadLoss,
+      });
     }
     variables[varName] = placed;
     ints[varName] = 1;
@@ -1247,6 +1301,7 @@ const buildModel = (
       variables,
       ints,
     },
+    chainEnds,
     recipeIndexMap,
     disposalDeficitSlackVarMap,
     disposalSurplusSlackVarMap,
@@ -1274,6 +1329,17 @@ type ExtractedSolution = {
   totalTtv: number;
   powerShortfall: number;
 };
+
+// Projector capacity is constrained per lane, while the plan and its
+// edges report one flow per item across all active lanes.
+function sumItemAmounts(items: Recipe["inputs"]): Recipe["inputs"] {
+  const totals = new Map<ItemId, number>();
+  for (const { itemId, amount } of items) {
+    totals.set(itemId, (totals.get(itemId) ?? 0) + amount);
+  }
+  return [...totals].filter(([, amount]) => amount > 0)
+    .map(([itemId, amount]) => ({ itemId, amount }));
+}
 
 const extractSolution = (
   rawResult: Record<string, number | boolean | string | undefined>,
@@ -1326,18 +1392,15 @@ const extractSolution = (
         const load = rawResult[loadVariable(varName, recipe, index)];
         return { ...item, amount: item.amount * (typeof load === "number" ? load / fc : 0) };
       };
-      const inputs = new Map<ItemId, number>();
-      for (const [index, item] of recipe.inputs.entries()) {
-        const amount = item.itemId === recipe.fixedInput
-          ? item.amount / facilitiesPerRun
-          : scale(item, index).amount;
-        inputs.set(item.itemId, (inputs.get(item.itemId) ?? 0) + amount);
-      }
+      const inputs = recipe.inputs.map((item, index) =>
+        item.itemId === recipe.fixedInput
+          ? { ...item, amount: item.amount / facilitiesPerRun }
+          : scale(item, index),
+      );
       recipe = {
         ...recipe,
-        inputs: [...inputs].map(([itemId, amount]) => ({ itemId, amount }))
-          .filter((item) => item.amount > 0),
-        outputs: recipe.outputs.map(scale).filter((item) => item.amount > 0),
+        inputs: sumItemAmounts(inputs),
+        outputs: sumItemAmounts(recipe.outputs.map(scale)),
       };
       effectiveRecipes.set(recipeId, recipe);
     }
@@ -1609,6 +1672,7 @@ export const solveLP = async (input: LPInput): Promise<LPResult> => {
 
     const {
       model,
+      chainEnds,
       recipeIndexMap,
       disposalDeficitSlackVarMap,
       disposalSurplusSlackVarMap,
@@ -1627,7 +1691,7 @@ export const solveLP = async (input: LPInput): Promise<LPResult> => {
 
     let result: HighsWrapperResult;
     try {
-      result = await highsSolve(model);
+      result = await solveWithChainEnds(model, chainEnds);
     } catch (e) {
       if (import.meta.env?.DEV) {
         console.warn(
@@ -1673,18 +1737,15 @@ export const solveLP = async (input: LPInput): Promise<LPResult> => {
       // abort optimizer searches on what is a legitimate bisection
       // verdict.
       const status = result.status;
-      const provenInfeasible =
-        status === undefined ||
-        status === "infeasible" ||
-        status === "unboundedorinfeasible";
-      if (!provenInfeasible && import.meta.env?.DEV) {
+      const infeasible = provenInfeasible(result);
+      if (!infeasible && import.meta.env?.DEV) {
         console.warn(
           `[LP_SOLVER] pass-1 (${objective}) failed with solver status "${String(status)}" — reporting solver_error, not infeasible`,
         );
       }
       return {
         feasible: false,
-        reason: provenInfeasible ? "infeasible" : "solver_error",
+        reason: infeasible ? "infeasible" : "solver_error",
       };
     }
     if (result.bounded === false) {

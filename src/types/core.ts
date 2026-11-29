@@ -39,6 +39,8 @@ type Recipe = {
   independentOutputs?: boolean;
   /** Independently loaded outputs with the same group share a projection's belt capacity. */
   outputLoadGroups?: number[];
+  /** Shared capacity lost at the two endpoints of a nonempty straight chain, in runs. */
+  chainEndLoadLoss?: number;
   /** Number of collaborating facilities that make up one run of this recipe. */
   facilitiesPerRun?: number;
 };

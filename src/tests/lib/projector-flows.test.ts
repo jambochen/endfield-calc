@@ -8,8 +8,9 @@ import { mapPlanToFlowMerged } from "@/components/mappers/merged-mapper";
 import { calculateProductionPlan } from "@/lib/calculator";
 import { createTargetSinkId } from "@/lib/node-keys";
 import { computeNodeByproducts } from "@/lib/plan-helpers";
+import type { Recipe } from "@/types";
 import type { FlowNodeData } from "@/types/flow";
-import { ItemId, RecipeId } from "@/types/constants";
+import { FacilityId, ItemId, RecipeId } from "@/types/constants";
 
 const mixed = RecipeId.FORMATION_MAGIC_HUI_ITEM_COPPER_HUI_1_MAGIC_SPAWNER_2_AND_FORMATION_MAGIC_MING_ITEM_COPPER_MING_1_WITH_ITEM_XIRANITE_MING;
 const levelFour = RecipeId.FORMATION_MAGIC_MING_ITEM_COPPER_MING_4;
@@ -44,6 +45,34 @@ test("the per-recipe view connects a shared forge to each of its target sinks", 
     const edge = flow.edges.find((e) => e.source === mixed && e.target === createTargetSinkId(itemId));
     expect(edge?.data?.flowRate).toBeCloseTo(rate, 3);
   }
+});
+
+test("two independently loaded projections producing the same item contribute one combined flow", async () => {
+  // Each square supports 30/min. A 45/min target needs both lanes running
+  // on one forge, with its shared Xiragen intake still at 6/min.
+  const feed = { itemId: ItemId.ITEM_COPPER_NUGGET, amount: 5 };
+  const product = { itemId: ItemId.ITEM_COPPER_MING, amount: 5 };
+  const recipe: Recipe = {
+    id: mixed,
+    facilityId: FacilityId.MAGIC_SPAWNER_2,
+    craftingTime: 10,
+    inputs: [feed, feed, { itemId: ItemId.ITEM_GAS_XIRANITE, amount: 1 }],
+    outputs: [product, product],
+    fixedInput: ItemId.ITEM_GAS_XIRANITE,
+    independentOutputs: true,
+    outputLoadGroups: [0, 1],
+  };
+  const plan = await calculateProductionPlan(
+    [{ itemId: product.itemId, rate: 45 }], items, [recipe], facilities, { rawMaterials },
+  );
+  expect(plan.nodes.get(mixed)).toMatchObject({
+    facilityCount: 1,
+    recipe: { outputs: [{ itemId: product.itemId, amount: expect.closeTo(7.5, 3) }] },
+  });
+  expect(plan.nodes.get(product.itemId)).toMatchObject({ productionRate: expect.closeTo(45, 3) });
+  expect(plan.nodes.get(feed.itemId)).toMatchObject({ productionRate: expect.closeTo(45, 3) });
+  expect(plan.nodes.get(ItemId.ITEM_GAS_XIRANITE)).toMatchObject({ productionRate: expect.closeTo(6, 3) });
+  expect(plan.bins[0].externalOutputs).toMatchObject([{ itemId: product.itemId, rate: expect.closeTo(45, 3) }]);
 });
 
 test.each([

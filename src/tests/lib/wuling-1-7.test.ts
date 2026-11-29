@@ -342,6 +342,57 @@ test("four Bipolar Forges pool copper and Xiranite separately in the central and
     .map((bin) => bin.buildingCount)).toEqual([4]);
 });
 
+test.each([
+  { l: 145, t: 110, e: 0 },
+  { l: 145, t: 50, e: 60 },
+])("four Bipolar Forges can set their two side arrays independently ($l L, $t T, $e E)", async ({ l, t, e }) => {
+  // All four origins point one slot into (0,0). Each remaining slot reaches
+  // one of (-9,-9) and (9,9), giving two independently selectable pairs.
+  const targets = [
+    { itemId: ItemId.ITEM_COPPER_MING, rate: l },
+    { itemId: ItemId.ITEM_COPPER_HUI, rate: t },
+    { itemId: ItemId.ITEM_COPPER_ENR_HENG, rate: e },
+  ].filter(({ rate }) => rate > 0);
+  const plan = await calculateProductionPlan(targets, items, recipes, facilities, {
+    rawMaterials: new Set([ItemId.ITEM_COPPER_NUGGET, ItemId.ITEM_GAS_XIRANITE]),
+  });
+  for (const { itemId, rate } of targets) {
+    expect(plan.nodes.get(itemId)).toMatchObject({ productionRate: expect.closeTo(rate, 3) });
+  }
+  expect(plan.nodes.get(ItemId.ITEM_GAS_XIRANITE)).toMatchObject({ rawSupplyRate: expect.closeTo(24, 3) });
+  expect(plan.bins.filter(bin => bin.facilityId === FacilityId.MAGIC_SPAWNER_2)
+    .map(bin => bin.buildingCount)).toEqual([4]);
+});
+
+test.each([
+  { copper: 410, xiranite: 0, forges: 6 },
+  { copper: 700, xiranite: 14, forges: 10 },
+  { copper: 420, xiranite: 1, forges: 7 },
+])("straight bipolar chains share level-four interiors at $copper copper and $xiranite Xiranite/min", async ({ copper, xiranite, forges }) => {
+  // A pair covers successive squares (9k,9k), (9k+9,9k+9) from the
+  // two other corners. The two endpoints are level two (60/min each).
+  // Every interior is level four (150/min), regardless of chain length.
+  const targets = [
+    { itemId: ItemId.ITEM_COPPER_MING, rate: copper },
+    { itemId: ItemId.ITEM_XIRANITE_MING, rate: xiranite },
+  ].filter(({ rate }) => rate > 0);
+  const plan = await calculateProductionPlan(targets, items, recipes, facilities, {
+    rawMaterials: new Set([ItemId.ITEM_COPPER_NUGGET, ItemId.ITEM_XIRANITE_POWDER, ItemId.ITEM_GAS_XIRANITE]),
+    rawCaps: new Map([[ItemId.ITEM_GAS_XIRANITE, forges * 6]]),
+    facilityCaps: new Map([[FacilityId.MAGIC_SPAWNER_2, forges]]),
+  });
+  expect(plan.lpStatus).toBe("ok");
+  for (const { itemId, rate } of targets) {
+    expect(plan.nodes.get(itemId)).toMatchObject({ productionRate: expect.closeTo(rate, 3) });
+  }
+  expect(plan.nodes.get(ItemId.ITEM_COPPER_NUGGET)).toMatchObject({ productionRate: expect.closeTo(copper, 3) });
+  if (xiranite) expect(plan.nodes.get(ItemId.ITEM_XIRANITE_POWDER)).toMatchObject({ productionRate: expect.closeTo(xiranite, 3) });
+  expect(plan.nodes.get(ItemId.ITEM_GAS_XIRANITE)).toMatchObject({ rawSupplyRate: expect.closeTo(forges * 6, 3) });
+  expect(plan.bins.filter(bin => bin.facilityId === FacilityId.MAGIC_SPAWNER_1 || bin.facilityId === FacilityId.MAGIC_SPAWNER_2)
+    .reduce((sum, bin) => sum + bin.buildingCount, 0)).toBe(forges);
+  expect(plan.warnings.filter(warning => warning.kind === "raw-over-cap" || warning.kind === "facility-over-cap")).toEqual([]);
+});
+
 test("four Bipolar Forges can supply 250 L-Cuprium with all three arrays set to L", async () => {
   const plan = await calculateProductionPlan(
     [{ itemId: ItemId.ITEM_COPPER_MING, rate: 250 }],
