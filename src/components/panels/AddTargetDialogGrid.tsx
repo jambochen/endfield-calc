@@ -271,6 +271,9 @@ export default function AddTargetDialogGrid({
   /* Refs for stable callbacks (rerender-use-ref-transient-values) */
   const queueRef = useRef(queue);
   queueRef.current = queue;
+  // A double-click includes a single click that may already have removed
+  // the clicked item. Keep the intended batch, including its edited rate.
+  const doubleClickBatch = useRef<QueuedItem[]>([]);
   const defaultRateRef = useRef(defaultRate);
   defaultRateRef.current = defaultRate;
 
@@ -281,13 +284,15 @@ export default function AddTargetDialogGrid({
 
   const toggleItem = useCallback(
     (itemId: ItemId) => {
-      setQueue((prev) => {
-        const isRemoving = prev.some((q) => q.itemId === itemId);
-        if (isRemoving) return prev.filter((q) => q.itemId !== itemId);
-        const slotsLeft = MAX_TARGETS - existingTargetCount - prev.length;
-        if (slotsLeft <= 0) return prev;
-        return [...prev, { itemId, rate: defaultRateRef.current }];
-      });
+      const current = queueRef.current;
+      if (current.some((entry) => entry.itemId === itemId)) {
+        doubleClickBatch.current = current;
+        setQueue(current.filter((entry) => entry.itemId !== itemId));
+      } else if (current.length + existingTargetCount < MAX_TARGETS) {
+        const next = [...current, { itemId, rate: defaultRateRef.current }];
+        doubleClickBatch.current = next;
+        setQueue(next);
+      }
     },
     [existingTargetCount],
   );
@@ -302,30 +307,18 @@ export default function AddTargetDialogGrid({
     setQueue((prev) => prev.filter((q) => q.itemId !== itemId));
   }, []);
 
-  const handleConfirm = useCallback(() => {
-    if (queue.length === 0) return;
-    onBatchAddTargets(queue);
+  const submitBatch = useCallback((batch: QueuedItem[]) => {
+    if (batch.length === 0 || batch.length + existingTargetCount > MAX_TARGETS) return;
+    onBatchAddTargets(batch);
     setQueue([]);
     setSearchQuery("");
     onOpenChange(false);
-  }, [queue, onBatchAddTargets, onOpenChange]);
+  }, [existingTargetCount, onBatchAddTargets, onOpenChange]);
 
+  const handleConfirm = useCallback(() => submitBatch(queue), [queue, submitBatch]);
+  const handleDoubleClick = useCallback(() => submitBatch(doubleClickBatch.current), [submitBatch]);
   const handleClearQueue = useCallback(() => setQueue([]), []);
-
   const handleCancel = useCallback(() => onOpenChange(false), [onOpenChange]);
-
-  const handleDoubleClick = useCallback(
-    (itemId: ItemId) => {
-      const currentQueue = queueRef.current;
-      const slotsLeft = MAX_TARGETS - existingTargetCount - currentQueue.length;
-      const isQueued = currentQueue.some((q) => q.itemId === itemId);
-      if (slotsLeft <= 0 && !isQueued) return;
-      onBatchAddTargets([{ itemId, rate: defaultRateRef.current }]);
-      setQueue([]);
-      onOpenChange(false);
-    },
-    [existingTargetCount, onBatchAddTargets, onOpenChange],
-  );
 
   /* ── Render ── */
 
