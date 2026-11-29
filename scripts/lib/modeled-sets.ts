@@ -178,6 +178,8 @@ export interface AutoRecipe {
   independentOutputs?: boolean;
   outputLoadGroups?: number[];
   chainEndLoadLoss?: number;
+  chainEndpointLoads?: number[];
+  coveredByLayout?: string;
   facilitiesPerRun?: number;
 }
 
@@ -477,10 +479,14 @@ export function computeAutoModeled(): AutoModeled {
     // Four forges point into the central square. Pair their second
     // projections in two opposite corners by reversing the main and
     // side slots on alternating forges. Each corner gets two layers.
+    const firstChainLayout = autoRecipes.length;
     const modeName = (area: AutoRecipe) => sourceModesByArea.get(area.id)!.join("_");
+    const cornerModes = overlappedMixedAreas.filter(corner =>
+      sourceModesByArea.get(corner.id)!.every(mode => projector.selectableFormationIds.includes(mode)),
+    );
     for (const center of centralArrays) {
-      if (center.independentOutputs && sourceModesByArea.get(center.id)!
-        .every((mode) => projector.selectableFormationIds.includes(mode))) {
+      if (!sourceModesByArea.get(center.id)!.every(mode => projector.selectableFormationIds.includes(mode))) continue;
+      if (center.independentOutputs) {
         const side = arrayRecipes.find((recipe) =>
           recipe.facilitiesPerRun === 2 && recipe.independentOutputs &&
           recipe.formulaGroupId === center.formulaGroupId,
@@ -491,8 +497,13 @@ export function computeAutoModeled(): AutoModeled {
           // A straight chain of n opposed pairs has n-1 level-four interiors
           // and two level-two endpoints. Charge both ends once per active
           // chain: capacity = n * center + (both ends - center).
-          const endLoss = (centerArea.outputs[0].amount - sideAreas.outputs[0].amount) / centerArea.outputs[0].amount;
-          if (endLoss > 0 && radiusSquared > a.width ** 2) {
+          const interior = centerArea.outputs[0].amount;
+          const endpoints = sideAreas.outputs[0].amount;
+          // One shared load row requires the same relative loss for each feed.
+          const sameRatio = centerArea.outputs.every((output, index) =>
+            endpoints * output.amount === interior * sideAreas.outputs[index].amount,
+          );
+          if (interior > endpoints && sameRatio && radiusSquared > a.width ** 2) {
             autoRecipes.push({
               ...center,
               id: `formation_${facilityId}_straight_chain_${modeName(center)}`,
@@ -505,7 +516,7 @@ export function computeAutoModeled(): AutoModeled {
               ],
               outputs: centerArea.outputs,
               fixedInput: projector.consumeItem,
-              chainEndLoadLoss: endLoss,
+              chainEndLoadLoss: (interior - endpoints) / interior,
             });
           }
           autoRecipes.push({
@@ -532,9 +543,6 @@ export function computeAutoModeled(): AutoModeled {
         // Each corner receives two independently configured slots. Group
         // corners of the same mode with the center when applicable, keeping
         // one shared copper/Xiranite belt capacity per resulting mode.
-        const cornerModes = overlappedMixedAreas.filter(corner =>
-          sourceModesByArea.get(corner.id)!.every(mode => projector.selectableFormationIds.includes(mode)),
-        );
         for (const [index, first] of cornerModes.entries()) {
           for (const second of cornerModes.slice(index)) {
             if (first.formulaGroupId === second.formulaGroupId &&
@@ -602,6 +610,46 @@ export function computeAutoModeled(): AutoModeled {
         });
       }
     }
+    // Each opposed pair links consecutive squares on a diagonal. The two
+    // slots on every forge are independent, so an entire square can be set
+    // to any mode, including Equilibrium with balanced L and T projections.
+    const chainModes = arrayRecipes.flatMap(interior => {
+      if (!interior.independentOutputs || interior.facilitiesPerRun !== 4) return [];
+      const end = cornerModes.find(area => area.formulaGroupId === interior.formulaGroupId);
+      if (!end) return [];
+      const area = scaleArea(interior, a.width);
+      const endpoint = scaleArea(end, a.width);
+      const [first] = area.outputs;
+      const endpointAmount = (itemId: string) => endpoint.outputs.find(item => item.itemId === itemId)?.amount;
+      const fraction = (endpointAmount(first.itemId) ?? 0) / first.amount;
+      if (fraction <= 0 || !area.outputs.every(item => endpointAmount(item.itemId) === fraction * item.amount)) return [];
+      return [{ interior, area, fraction }];
+    });
+    if (radiusSquared > a.width ** 2 && chainModes.length > 1) {
+      const { interior } = chainModes[0];
+      const id = `formation_${facilityId}_straight_chain_mixed`;
+      // The center-and-two-corners layout is a two-link chain. Each of
+      // its configurations, and each homogeneous chain above, remains
+      // selectable when pinned, but is redundant in an unrestricted solve.
+      for (const layout of autoRecipes.slice(firstChainLayout)) layout.coveredByLayout = id;
+      autoRecipes.push({
+        ...interior,
+        id,
+        facilityId,
+        formulaGroupId: `group_${facilityId}_normal`,
+        facilitiesPerRun: 2,
+        inputs: [
+          ...chainModes.flatMap(mode => mode.area.inputs),
+          { itemId: projector.consumeItem, amount: 2 * projector.consumeRate * interior.craftingTime / 60 },
+        ],
+        outputs: chainModes.flatMap(mode => mode.area.outputs),
+        outputLoadGroups: chainModes.flatMap((mode, group) => mode.area.outputs.map(() => group)),
+        chainEndpointLoads: chainModes.map(mode => mode.fraction),
+        fixedInput: projector.consumeItem,
+        combinedFormulaDescIds: chainModes.flatMap(mode => mode.interior.combinedFormulaDescIds ?? []),
+      });
+    }
+
   }
 
   // 3. Synthesised fluid-consume recipes (one per building × liquid).

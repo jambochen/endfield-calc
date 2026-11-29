@@ -677,6 +677,8 @@ const RecipeId = {
     "formation_magic_spawner_2_straight_chain_magic_hui",
   FORMATION_MAGIC_SPAWNER_2_STRAIGHT_CHAIN_MAGIC_MING:
     "formation_magic_spawner_2_straight_chain_magic_ming",
+  FORMATION_MAGIC_SPAWNER_2_STRAIGHT_CHAIN_MIXED:
+    "formation_magic_spawner_2_straight_chain_mixed",
   FURNANCE_ACTIVITY_XIRANITE_ENR_NUGGET_1:
     "furnance_activity_xiranite_enr_nugget_1",
   FURNANCE_ACTIVITY_XIRANITE_NUGGET_1: "furnance_activity_xiranite_nugget_1",

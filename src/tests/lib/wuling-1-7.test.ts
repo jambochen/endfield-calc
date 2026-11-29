@@ -393,6 +393,87 @@ test.each([
   expect(plan.warnings.filter(warning => warning.kind === "raw-over-cap" || warning.kind === "facility-over-cap")).toEqual([]);
 });
 
+test.each([false, true])("six Bipolar Forges produce 210 L- and 210 T-Cuprium with reversed targets %s", async (reverse) => {
+  // The three opposed pairs cover four successive squares. Assign one
+  // interior (150) and one endpoint (60) to each mode.
+  const targets = [
+    { itemId: ItemId.ITEM_COPPER_MING, rate: 210 },
+    { itemId: ItemId.ITEM_COPPER_HUI, rate: 210 },
+  ];
+  if (reverse) targets.reverse();
+  const plan = await calculateProductionPlan(targets, items, recipes, facilities, {
+    rawMaterials: new Set([ItemId.ITEM_COPPER_NUGGET, ItemId.ITEM_GAS_XIRANITE]),
+    rawCaps: new Map([[ItemId.ITEM_GAS_XIRANITE, 36]]),
+    facilityCaps: new Map([[FacilityId.MAGIC_SPAWNER_2, 6]]),
+  });
+  expect(plan.lpStatus).toBe("ok");
+  for (const { itemId, rate } of targets) {
+    expect(plan.nodes.get(itemId)).toMatchObject({ productionRate: expect.closeTo(rate, 3) });
+  }
+  expect(plan.nodes.get(ItemId.ITEM_COPPER_NUGGET)).toMatchObject({ productionRate: expect.closeTo(420, 3) });
+  expect(plan.nodes.get(ItemId.ITEM_GAS_XIRANITE)).toMatchObject({ productionRate: expect.closeTo(36, 3) });
+  expect(plan.bins.filter(bin => bin.facilityId === FacilityId.MAGIC_SPAWNER_2)
+    .reduce((sum, bin) => sum + bin.buildingCount, 0)).toBe(6);
+  expect(plan.warnings.filter(warning => warning.kind === "raw-over-cap" || warning.kind === "facility-over-cap")).toEqual([]);
+});
+
+test("an extended chain independently assigns L, T and Equilibrium interiors and shares their feeds", async () => {
+  // Five links, four interiors (L, T, E, E) and endpoints (L, T).
+  const targets = [
+    { itemId: ItemId.ITEM_COPPER_MING, rate: 170 },
+    { itemId: ItemId.ITEM_XIRANITE_MING, rate: 40 },
+    { itemId: ItemId.ITEM_COPPER_HUI, rate: 140 },
+    { itemId: ItemId.ITEM_XIRANITE_HUI, rate: 70 },
+    { itemId: ItemId.ITEM_COPPER_ENR_HENG, rate: 150 },
+    { itemId: ItemId.ITEM_XIRANITE_ENR_HENG, rate: 90 },
+  ];
+  const plan = await calculateProductionPlan(targets, items, recipes, facilities, {
+    rawMaterials: new Set([ItemId.ITEM_COPPER_NUGGET, ItemId.ITEM_XIRANITE_POWDER, ItemId.ITEM_GAS_XIRANITE]),
+  });
+  expect(plan.lpStatus).toBe("ok");
+  for (const { itemId, rate } of targets) {
+    expect(plan.nodes.get(itemId)).toMatchObject({ productionRate: expect.closeTo(rate, 3) });
+  }
+  expect(plan.nodes.get(ItemId.ITEM_COPPER_NUGGET)).toMatchObject({ productionRate: expect.closeTo(460, 3) });
+  expect(plan.nodes.get(ItemId.ITEM_XIRANITE_POWDER)).toMatchObject({ productionRate: expect.closeTo(200, 3) });
+  expect(plan.nodes.get(ItemId.ITEM_GAS_XIRANITE)).toMatchObject({ productionRate: expect.closeTo(60, 3) });
+  expect(plan.bins.filter(bin => bin.facilityId === FacilityId.MAGIC_SPAWNER_2)
+    .reduce((sum, bin) => sum + bin.buildingCount, 0)).toBe(10);
+});
+
+test("a fully loaded six-forge chain cannot subdivide an array between L and T", async () => {
+  // At exactly 420/min all two interiors and two endpoints must run full.
+  // Each 150 or 60/min square has one mode, so neither 215 nor 205 can
+  // be formed by assigning these four whole squares.
+  const pinned = RecipeId.FORMATION_MAGIC_SPAWNER_2_STRAIGHT_CHAIN_MIXED;
+  const targets = [
+    { itemId: ItemId.ITEM_COPPER_MING, rate: 215 },
+    { itemId: ItemId.ITEM_COPPER_HUI, rate: 205 },
+  ];
+  const plan = await calculateProductionPlan(targets, items, recipes, facilities, {
+    rawMaterials: new Set([ItemId.ITEM_COPPER_NUGGET, ItemId.ITEM_GAS_XIRANITE]),
+    recipeOverrides: new Map(targets.map(({ itemId }) => [itemId, pinned])),
+  });
+  expect(plan.nodes.get(pinned)).toMatchObject({ type: "recipe", facilityCount: 8 });
+  expect(plan.nodes.get(ItemId.ITEM_GAS_XIRANITE)).toMatchObject({ productionRate: expect.closeTo(48, 3) });
+});
+
+test("an explicitly pinned homogeneous chain survives mixed-chain pruning", async () => {
+  const pinned = RecipeId.FORMATION_MAGIC_SPAWNER_2_STRAIGHT_CHAIN_MAGIC_MING;
+  const targets = [
+    { itemId: ItemId.ITEM_COPPER_MING, rate: 250 },
+    { itemId: ItemId.ITEM_COPPER_HUI, rate: 1 },
+  ];
+  const plan = await calculateProductionPlan(targets, items, recipes, facilities, {
+    rawMaterials: new Set([ItemId.ITEM_COPPER_NUGGET, ItemId.ITEM_GAS_XIRANITE]),
+    recipeOverrides: new Map([[ItemId.ITEM_COPPER_MING, pinned]]),
+  });
+  expect(plan.nodes.get(pinned)).toMatchObject({ type: "recipe", facilityCount: 4 });
+  expect(plan.bins.filter(bin => bin.recipeIds.includes(pinned))
+    .flatMap(bin => bin.externalOutputs.filter(flow => flow.itemId === ItemId.ITEM_COPPER_MING))
+    .reduce((sum, flow) => sum + flow.rate, 0)).toBeCloseTo(250, 3);
+});
+
 test("four Bipolar Forges can supply 250 L-Cuprium with all three arrays set to L", async () => {
   const plan = await calculateProductionPlan(
     [{ itemId: ItemId.ITEM_COPPER_MING, rate: 250 }],

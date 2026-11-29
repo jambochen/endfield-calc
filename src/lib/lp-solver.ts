@@ -729,8 +729,8 @@ async function solveWithChainEnds(model: LPModel, chains: ChainEnds[]): Promise<
     ...model,
     constraints: { ...model.constraints, [chain.link]: { max: -chain.loss } },
   }, remaining);
-  if (!active.feasible && !provenInfeasible(active)) return active;
-  if (active.feasible && active.result === relaxed.result) return active;
+  if (active.bounded === false || (!active.feasible && !provenInfeasible(active))) return active;
+  if (active.feasible && active.result! <= relaxed.result! + LP_EPSILON) return active;
 
   const off = `${chain.placed}_off`;
   const inactive = await solveWithChainEnds({
@@ -741,6 +741,7 @@ async function solveWithChainEnds(model: LPModel, chains: ChainEnds[]): Promise<
       [chain.placed]: { ...model.variables[chain.placed], [off]: 1 },
     },
   }, remaining);
+  if (inactive.bounded === false) return inactive;
   if (!inactive.feasible) return provenInfeasible(inactive) ? active : inactive;
   return active.feasible && active.result! <= inactive.result! ? active : inactive;
 }
@@ -867,7 +868,31 @@ const buildModel = (
       constraints[link] = { max: 0 };
       variables[loadName] = activity;
     }
-    if (recipe.chainEndLoadLoss) {
+    if (recipe.chainEndpointLoads) {
+      // n pairs with i interior squares form n-i chains: at most 2(n-i)
+      // endpoints may be loaded. Choose a single mode for each whole square;
+      // copper and Xiranite share that mode's resulting belt capacity.
+      const interiors = `chain_interiors_${idx}`;
+      const ends = `chain_ends_${idx}`;
+      placed[interiors] = -1;
+      placed[ends] = -2;
+      constraints[interiors] = { max: 0 };
+      constraints[ends] = { max: 0 };
+      const interiorCounts: string[] = [];
+      for (const group of new Set(recipe.outputLoadGroups)) {
+        const link = `load_limit_${idx}_${group}`;
+        delete placed[link];
+        const interior = `interior_${idx}_${group}`;
+        const end = `end_${idx}_${group}`;
+        variables[interior] = { [link]: -1, [interiors]: 1, [ends]: 2 };
+        variables[end] = { [link]: -recipe.chainEndpointLoads[group], [ends]: 1 };
+        ints[interior] = 1;
+        ints[end] = 1;
+        interiorCounts.push(interior);
+      }
+      // Every nonempty arrangement needs at least one chain, i.e. i <= n-1.
+      chainEnds.push({ placed: varName, loads: interiorCounts, link: interiors, loss: 1 });
+    } else if (recipe.chainEndLoadLoss) {
       chainEnds.push({
         placed: varName,
         loads: activities.map((_, index) => loadVariable(varName, recipe, index)),
@@ -1596,6 +1621,18 @@ const finaliseSolution = (sol: ExtractedSolution): LPSolution => ({
  * lex preference.
  */
 export const solveLP = async (input: LPInput): Promise<LPResult> => {
+  // The graph has applied pins and research exclusions to individual output
+  // lanes. A larger layout can replace its known subsets only if it still
+  // has every lane the subset offers here.
+  if (input.recipes.some(recipe => recipe.coveredByLayout)) {
+    const byId = new Map(input.recipes.map(recipe => [recipe.id, recipe]));
+    const recipes = input.recipes.filter(recipe => {
+      if (!recipe.coveredByLayout || input.recipeMinRates?.get(recipe.id)) return true;
+      const cover = byId.get(recipe.coveredByLayout);
+      return !cover || !recipe.outputs.every(output => cover.outputs.some(other => other.itemId === output.itemId));
+    });
+    input = { ...input, recipes };
+  }
   // Metastorage routes whose item can actually accept an import
   // variable: the item must carry a balance constraint (raws and
   // manual raws are excluded from balance — importing them is

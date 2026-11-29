@@ -94,6 +94,8 @@ function fmtRecipe(r: AutoRecipe): string {
   if (r.facilitiesPerRun && r.facilitiesPerRun > 1) {
     lines.push(`    facilitiesPerRun: ${r.facilitiesPerRun},`);
   }
+  if (r.coveredByLayout) lines.push(`    coveredByLayout: RecipeId.${idToEnumKey(r.coveredByLayout)},`);
+  if (r.chainEndpointLoads) lines.push(`    chainEndpointLoads: [${r.chainEndpointLoads.join(", ")}],`);
   if (r.chainEndLoadLoss) lines.push(`    chainEndLoadLoss: ${r.chainEndLoadLoss},`);
   if (r.independentOutputs) lines.push("    independentOutputs: true,");
   if (r.outputLoadGroups) lines.push(`    outputLoadGroups: [${r.outputLoadGroups.join(", ")}],`);
