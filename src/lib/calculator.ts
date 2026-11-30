@@ -38,7 +38,7 @@ import { computeRecipeReachability } from "@/lib/recipe-reachability";
 import { computeVariantExclusions } from "@/lib/variant-filter";
 import { buildBipartiteGraph, detectSCCs } from "./graph-builder";
 import { calculateFlows } from "./flow-solver";
-import type { CandidateBatch, CandidateBatchReply } from "../workers/metastorage.worker";
+import { solveRoute, evaluateRouteCandidates, type RouteProblem, type FlowSolveResult } from "./route-candidates";
 import type { LPMetastorageImport } from "./lp-solver";
 import { packBins } from "./multi-formula-packing";
 import type {
@@ -1058,45 +1058,6 @@ function canRoutesCoverItems(
   return matched === items.length;
 }
 
-type FlowSolveResult = Awaited<ReturnType<typeof calculateFlows>>;
-
-// Each worker owns a HiGHS instance. Keep candidates in their original order
-// when comparing results because the tolerance-based ranking is order-sensitive.
-async function parallelRouteSolves(
-  args: Parameters<typeof calculateFlows>,
-  candidates: LPMetastorageImport[],
-): Promise<FlowSolveResult[] | undefined> {
-  const workers: Worker[] = [];
-  const count = Math.min(4, (globalThis.navigator?.hardwareConcurrency ?? 1) - 1);
-  // Small continuous LPs cost less than loading and cloning a worker batch.
-  if (typeof Worker === "undefined" || count < 2 || candidates.length < 8) return;
-  if (![...args[0].recipeNodes.values()].some(node => node.recipe.fixedInput)) return;
-  try {
-    const size = Math.ceil(candidates.length / count);
-    const batches: Promise<FlowSolveResult[]>[] = [];
-    for (let start = 0; start < candidates.length; start += size) {
-      batches.push(new Promise((resolve, reject) => {
-        const worker = new Worker(new URL("../workers/metastorage.worker.ts", import.meta.url), { type: "module" });
-        workers.push(worker);
-        worker.onerror = reject;
-        worker.onmessageerror = reject;
-        worker.onmessage = ({ data }: MessageEvent<CandidateBatchReply>) => {
-          if ("error" in data) reject(new Error(data.error));
-          else resolve(data.results);
-        };
-        worker.postMessage({ args, candidates: candidates.slice(start, start + size) } satisfies CandidateBatch);
-      }));
-    }
-    return (await Promise.all(batches)).flat();
-  } catch {
-    // Restricted browsers can reject nested workers or their WASM loads.
-    return undefined;
-  } finally {
-    for (const worker of workers) worker.terminate();
-  }
-}
-
-
 /**
  * Ceil-floor loop bounds (self-sustaining power + 1.4 gas sustain). The
  * loop converges interleaved whole-building figures — the power
@@ -1160,21 +1121,19 @@ async function selectMetastorageImports(
   rawCaps?: ReadonlyMap<ItemId, number>,
   facilityCaps?: ReadonlyMap<FacilityId, number>,
   powerGenerationByRecipe?: ReadonlyMap<RecipeId, number>,
-  sustainLP?: Parameters<typeof calculateFlows>[9],
+  sustainLP?: RouteProblem["sustainLP"],
 ): Promise<{
   selected: LPMetastorageImport[];
   result: FlowSolveResult;
   diagnostics: MetastorageBudgetDiagnostic[];
 }> {
-  const solveArgs = (imports: readonly LPMetastorageImport[]): Parameters<typeof calculateFlows> => [
-    graph, sccs, targetRates, maps, manualRawMaterials, rawCaps, facilityCaps, imports,
-    powerGenerationByRecipe ? { generationByRecipe: powerGenerationByRecipe } : undefined,
+  const problem: RouteProblem = {
+    graph, sccs, targetRates, maps, manualRawMaterials, rawCaps, facilityCaps,
+    powerBalance: powerGenerationByRecipe ? { generationByRecipe: powerGenerationByRecipe } : undefined,
     sustainLP,
-  ];
-  const solve = (imports: readonly LPMetastorageImport[]) => calculateFlows(...solveArgs(imports));
-
+  };
   let selected: LPMetastorageImport[] = [];
-  let best = await solve(selected);
+  let best = await solveRoute(problem, selected);
   const diagnostics: MetastorageBudgetDiagnostic[] = [];
 
   // Each candidate triggers a full lexicographic solve. Log elapsed time
@@ -1204,10 +1163,10 @@ async function selectMetastorageImports(
       ttvCostPerItem: route.itemCosts.get(itemId)!,
       ttvBudgetPerMinute: route.ttvBudgetPerMinute,
     }));
-    const results = await parallelRouteSolves(solveArgs(selected), options);
+    const results = await evaluateRouteCandidates(problem, selected, options);
     for (const [index, candidate] of options.entries()) {
       const { itemId } = candidate;
-      const result = results?.[index] ?? await solve([...selected, candidate]);
+      const result = results[index];
       // Viability gate: any TTV-budget overage disqualifies the
       // candidate outright (physically unrealizable). Keep the
       // closest-to-possible rejection per route as the diagnostic.

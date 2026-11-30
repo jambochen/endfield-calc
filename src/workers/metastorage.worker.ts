@@ -1,24 +1,14 @@
-import { calculateFlows } from "@/lib/flow-solver";
-import type { LPMetastorageImport } from "@/lib/lp-solver";
-
-export type CandidateBatch = {
-  args: Parameters<typeof calculateFlows>;
-  candidates: LPMetastorageImport[];
-};
+import { solveBatch, type CandidateBatch } from "@/lib/route-problem";
 
 export type CandidateBatchReply =
-  | { results: Awaited<ReturnType<typeof calculateFlows>>[] }
+  | { results: Awaited<ReturnType<typeof solveBatch>> }
   | { error: string };
 
 self.onmessage = async ({ data }: MessageEvent<CandidateBatch>) => {
   try {
-    const selected = data.args[7] ?? [];
-    const results = [];
-    for (const candidate of data.candidates) {
-      data.args[7] = [...selected, candidate];
-      const result = await calculateFlows(...data.args);
-      if (result.metrics.failureReason === "solver_error") throw new Error("Candidate solver failed");
-      results.push(result);
+    const results = await solveBatch(data);
+    if (results.some(result => result.metrics.failureReason === "solver_error")) {
+      throw new Error("Candidate solver failed");
     }
     self.postMessage({ results } satisfies CandidateBatchReply);
   } catch (error) {
