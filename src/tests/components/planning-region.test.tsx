@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { useDomainSettings } from "@/hooks/useDomainSettings";
 import { usePlanningRegion } from "@/hooks/usePlanningRegion";
 import { useProductionPlan } from "@/hooks/useProductionPlan";
-import { DomainId, ItemId } from "@/types/constants";
+import { DomainId, FacilityId, ItemId, RecipeId, RegionStructureId } from "@/types/constants";
 import { calculate, searchMaximize, searchFit } from "@/lib/calc-client";
 
 vi.mock("@/lib/calc-client", () => ({
@@ -123,4 +123,47 @@ test("loading an over-limit file clears Max and keeps its requested rate with au
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 700)); });
   expect(searchFit).not.toHaveBeenCalled();
   expect(planner.draft.targets).toEqual(targets);
+});
+
+test("changing Wuling inlet capacity updates the picker and the active solve together", async () => {
+  const domain = DomainId.DOMAIN_2;
+  const gate = FacilityId.LIQUID_CLEAN_GATE_1;
+  await act(() => planner.draft.setTargets([{ itemId: ItemId.ITEM_IRON_NUGGET, rate: 5 }]));
+
+  function verify(cap: number, byproduct: boolean) {
+    const request = vi.mocked(calculate).mock.lastCall?.[0];
+    expect(request?.recipes).toBe(planner.region.availableRecipes);
+    expect(planner.region.availableRecipeIds.has(RecipeId.LIQUID_CLEAN_GATE_1_BYPRODUCT)).toBe(byproduct);
+    expect(request?.options.facilityCaps?.get(gate)).toBe(cap);
+    expect(request?.options.rawCaps?.get(ItemId.ITEM_IRON_ORE)).toBe(17);
+  }
+
+  await act(() => planner.settings.rawLimits.setRawLimitOverride(ItemId.ITEM_IRON_ORE, domain, 17));
+  verify(3, true);
+  await act(() => planner.settings.structures.toggle(domain, RegionStructureId.LIQUID_CLEAN_GATE_3));
+  verify(2, false);
+  await act(() => planner.settings.structures.toggle(domain, RegionStructureId.LIQUID_RECYCLE_GATE_1));
+  verify(3, true);
+});
+
+test("import badges distinguish imported items and locally processed imports from independent production", async () => {
+  await act(() => planner.settings.setCurrentDomain(DomainId.DOMAIN_1));
+  const { importableItems, metastorageOnlyItemIds } = planner.region;
+  expect(importableItems.has(ItemId.ITEM_COPPER_BOTTLE)).toBe(true);
+  expect(metastorageOnlyItemIds.has(ItemId.ITEM_COPPER_BOTTLE)).toBe(true);
+  expect(importableItems.has(ItemId.ITEM_ACTIVITY_XIRANITE_CMPT)).toBe(false);
+  expect(metastorageOnlyItemIds.has(ItemId.ITEM_ACTIVITY_XIRANITE_CMPT)).toBe(true);
+  expect(metastorageOnlyItemIds.has(ItemId.ITEM_IRON_NUGGET)).toBe(false);
+});
+
+test("an available planter cycle still needs startup inventory in the solved plan", async () => {
+  const { calculateProductionPlan } = await import("@/lib/calculator");
+  const target = ItemId.ITEM_PLANT_MOSS_1;
+  await act(() => planner.settings.metastorage.setRouteMode(DomainId.DOMAIN_1, "disabled"));
+  expect(planner.region.reachableItems.has(target)).toBe(true);
+  await act(() => planner.draft.setTargets([{ itemId: target, rate: 6 }]));
+  const request = vi.mocked(calculate).mock.lastCall?.[0];
+  if (!request) throw new Error("Expected an active production plan");
+  const plan = await calculateProductionPlan(request.targets, request.items, request.recipes, request.facilities, request.options);
+  expect(plan.bins.some(bin => bin.prefillCandidates.includes(ItemId.ITEM_PLANT_MOSS_SEED_1))).toBe(true);
 });
