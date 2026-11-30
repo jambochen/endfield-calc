@@ -247,6 +247,60 @@ function planTargetFolds(
   return { targetItemIds, visibleImports, productionBins, disposalBins, sinkByBinId, singletonTerminalBinByTargetItem };
 }
 
+function classifySink(plan: ProductionDependencyGraph, recipeId: RecipeId) {
+  const node = plan.nodes.get(recipeId);
+  if (node?.type === "recipe") {
+    if (node.envSupport !== undefined) return { kind: "environment", envId: node.envSupport } as const;
+    if (node.powerGeneration) return { kind: "power", watts: node.powerGeneration } as const;
+  }
+  return { kind: "disposal" } as const;
+}
+
+type Endpoints = Map<ItemId, { id: string; rate: number }[]>;
+
+function allocateTerminalFlows(
+  plan: ProductionDependencyGraph, recipeById: ReadonlyMap<RecipeId, Recipe>,
+  disposalBins: Bin[], imports: ProductionDependencyGraph["metastorageImports"],
+  targetRates: Map<ItemId, number> | undefined, view: "recipe" | "facility",
+  producers: Endpoints, consumers: Endpoints,
+) {
+  function register(entries: Endpoints, item: ItemId, id: string, rate: number) {
+    const endpoints = entries.get(item) ?? [];
+    endpoints.push({ id, rate });
+    entries.set(item, endpoints);
+  }
+
+  // Registration order gives targets first claim on supply before surplus disposal.
+  for (const [nodeId, node] of plan.nodes) {
+    if (node.type !== "item" || !node.isTarget || (node.isRawMaterial && node.rawSupplyRate === undefined)) continue;
+    const rate = targetRates?.get(node.itemId) ?? node.productionRate;
+    if (rate > MIN_VISIBLE_RATE_PER_MIN) register(consumers, node.itemId, createTargetSinkId(nodeId), rate);
+  }
+  for (const bin of disposalBins) {
+    const recipeId = bin.recipeIds[0];
+    const recipe = recipeById.get(recipeId);
+    const input = recipe?.inputs[0];
+    if (!recipe || !input) continue;
+    const rate = calcRate(input.amount, recipe.craftingTime) * bin.buildingCount;
+    if (view === "facility" && classifySink(plan, recipeId).kind === "environment") {
+      const count = Math.max(1, Math.ceil(bin.buildingCount));
+      if (rate / count <= MIN_VISIBLE_RATE_PER_MIN) continue;
+      for (let i = 0; i < count; i++) register(consumers, input.itemId, `env-${recipeId}-bldg${i}`, rate / count);
+    } else {
+      register(consumers, input.itemId, `disposal-${recipeId}`, rate);
+    }
+  }
+  for (const imp of imports) {
+    register(producers, imp.itemId, createMetastorageSourceId(imp.sourceDomain, imp.itemId), imp.ratePerMinute);
+  }
+  const allocated = new Map<ItemId, ReturnType<typeof computeTransportAllocation>["edges"]>();
+  for (const [item, supplies] of producers) {
+    const demands = consumers.get(item);
+    if (demands?.length) allocated.set(item, computeTransportAllocation(supplies, demands).edges);
+  }
+  return allocated;
+}
+
 /**
  * Map a production plan's `bins` to React Flow nodes/edges with
  * one node per bin (bin-fused view). Suitable for merged Recipe View
@@ -272,24 +326,6 @@ export function mapPlanToFlowBinFused(
   const itemById = new Map(items.map((i) => [i.id, i] as const));
   const recipeById = displayRecipesById(plan, recipes);
   const facilityById = new Map(facilities.map((f) => [f.id, f] as const));
-
-  // Watts-per-bank lookup for power-generation (Thermal Bank burn)
-  // recipes — set on the plan's recipe nodes by the calculator. Power
-  // bins share the disposal classification / allocation flow entirely
-  // (both are consumer sinks with the same `disposal-<recipeId>` node
-  // ids); only the emitted card differs.
-  const powerGenerationFor = (recipeId: RecipeId): number | undefined => {
-    const node = plan.nodes.get(recipeId);
-    return node?.type === "recipe" ? node.powerGeneration : undefined;
-  };
-  // Env sinks (1.4 Gas Dispersing Units) share the same disposal
-  // classification / `disposal-<recipeId>` ids / allocation flow;
-  // `envSupport` (the supplied env id) is checked BEFORE
-  // `powerGeneration` when emitting the card.
-  const envSupportFor = (recipeId: RecipeId): number | undefined => {
-    const node = plan.nodes.get(recipeId);
-    return node?.type === "recipe" ? node.envSupport : undefined;
-  };
 
   const { targetItemIds, visibleImports, productionBins, disposalBins, sinkByBinId, singletonTerminalBinByTargetItem } =
     planTargetFolds(plan, recipeById, "recipe");
@@ -318,10 +354,8 @@ export function mapPlanToFlowBinFused(
   // production bins) or a synthetic sink id (`createTargetSinkId(...)`
   // for target sinks, `disposal-<recipeId>` for disposal sinks). Stays
   // plain `string` because the consumer side mixes both kinds.
-  type ProducerEntry = { binId: string; rate: number };
-  type ConsumerEntry = { binId: string; rate: number };
-  const producersByItem = new Map<ItemId, ProducerEntry[]>();
-  const consumersByItem = new Map<ItemId, ConsumerEntry[]>();
+  const producersByItem: Endpoints = new Map();
+  const consumersByItem: Endpoints = new Map();
   for (const bin of productionBins) {
     const skipped = sinkByBinId.has(bin.id);
     // Skip producer registration for singleton-terminal bins: their
@@ -329,7 +363,7 @@ export function mapPlanToFlowBinFused(
     if (!skipped) {
       for (const out of bin.externalOutputs) {
         const arr = producersByItem.get(out.itemId) ?? [];
-        arr.push({ binId: bin.id, rate: out.rate });
+        arr.push({ id: bin.id, rate: out.rate });
         producersByItem.set(out.itemId, arr);
       }
     }
@@ -339,80 +373,12 @@ export function mapPlanToFlowBinFused(
     const consumerBinId = sinkByBinId.get(bin.id) ?? bin.id;
     for (const inp of bin.externalInputs) {
       const arr = consumersByItem.get(inp.itemId) ?? [];
-      arr.push({ binId: consumerBinId, rate: inp.rate });
+      arr.push({ id: consumerBinId, rate: inp.rate });
       consumersByItem.set(inp.itemId, arr);
     }
   }
-  // Target sinks consume target items. Registered BEFORE disposal bins
-  // so the greedy allocator gives targets priority over disposal in
-  // edge cases where producer output is split between them. Prevents
-  // floating-point noise from leaving a target sink ε under-allocated
-  // — disposal's surplus is implicit (whatever is left after targets,
-  // consumers, and internal use).
-  plan.nodes.forEach((node, nodeId) => {
-    if (node.type !== "item") return;
-    // Producible-raw targets (`rawSupplyRate` set) ARE rendered: they're
-    // registered as normal consumers/sinks so the transmuter (a producer
-    // via `bin.externalOutputs`) feeds the crafted portion and the vent
-    // pickup residual feeds the mined portion. Only pure raws are skipped.
-    if (!node.isTarget || (node.isRawMaterial && node.rawSupplyRate === undefined))
-      return;
-    const userTargetRate = targetRates?.get(node.itemId) ?? node.productionRate;
-    if (userTargetRate <= MIN_VISIBLE_RATE_PER_MIN) return;
-    const arr = consumersByItem.get(node.itemId) ?? [];
-    arr.push({ binId: createTargetSinkId(nodeId), rate: userTargetRate });
-    consumersByItem.set(node.itemId, arr);
-  });
-  // Disposal bins consume items too — register them as consumers so
-  // producer bins route surplus to disposal correctly.
-  for (const bin of disposalBins) {
-    const recipe = recipeById.get(bin.recipeIds[0]);
-    if (!recipe || recipe.inputs.length === 0) continue;
-    const inp = recipe.inputs[0];
-    const rate = calcRate(inp.amount, recipe.craftingTime) * bin.buildingCount;
-    const arr = consumersByItem.get(inp.itemId) ?? [];
-    // Disposal "consumer" id is the disposal sink node id.
-    const disposalSinkId = `disposal-${bin.recipeIds[0]}`;
-    arr.push({ binId: disposalSinkId, rate });
-    consumersByItem.set(inp.itemId, arr);
-  }
-
-  // Metastorage imports are external producers: register one producer
-  // entry per (source, item) so the greedy allocator routes the
-  // imported portion to whichever consumers (bins, target sinks,
-  // disposal sinks) local production doesn't cover. Two sources of the
-  // same item register as two distinct producers. The source node
-  // itself is emitted later, only when at least one visible edge
-  // references it.
-  for (const imp of visibleImports) {
-    const arr = producersByItem.get(imp.itemId) ?? [];
-    arr.push({
-      binId: createMetastorageSourceId(imp.sourceDomain, imp.itemId),
-      rate: imp.ratePerMinute,
-    });
-    producersByItem.set(imp.itemId, arr);
-  }
-
-  // Producer→consumer allocation per item (shared helper — exact-fit,
-  // whole-fit, then best-fit split). Produces one edge per
-  // (producer, consumer) pair with the allocated rate. Whole-producer
-  // assignments minimise edge/belt count vs. proportional split.
-  //
-  // Raw byproducts (e.g. Liquid Purifier emits water) are now valid
-  // producers — the allocator drains their supply into consumers first,
-  // and the pickup-edge loop below absorbs only the residual demand
-  // (`node.productionRate`, the LP-computed net external demand).
-  type AllocEdge = { producerId: string; consumerId: string; rate: number };
-  const allocated = new Map<ItemId, AllocEdge[]>();
-  for (const [itemId, producers] of producersByItem.entries()) {
-    const consumers = consumersByItem.get(itemId) ?? [];
-    if (consumers.length === 0) continue;
-    const { edges } = computeTransportAllocation(
-      producers.map((p) => ({ id: p.binId, rate: p.rate })),
-      consumers.map((c) => ({ id: c.binId, rate: c.rate })),
-    );
-    allocated.set(itemId, edges);
-  }
+  const allocated = allocateTerminalFlows(plan, recipeById, disposalBins, visibleImports,
+    targetRates, "recipe", producersByItem, consumersByItem);
 
   // Per-bin sum of recipe activities — used in ceilMode=OFF to show
   // mean activity on grouped bin cards instead of the integer
@@ -624,8 +590,9 @@ export function mapPlanToFlowBinFused(
       calcRate(inp.amount, recipe.craftingTime) * bin.buildingCount;
     if (disposalRate <= MIN_VISIBLE_RATE_PER_MIN) continue;
     // Env FIRST (before power) — a vaporize bin is also `isDisposal`.
-    const envId = envSupportFor(bin.recipeIds[0]);
-    if (envId !== undefined) {
+    const sink = classifySink(plan, bin.recipeIds[0]);
+    if (sink.kind === "environment") {
+      const envId = sink.envId;
       // Recipe View: ONE aggregate node, buffed machines by formula
       // (no per-building instances in this view).
       disposalSinkNodes.push(
@@ -646,16 +613,15 @@ export function mapPlanToFlowBinFused(
       );
       continue;
     }
-    const powerGeneration = powerGenerationFor(bin.recipeIds[0]);
     disposalSinkNodes.push(
-      powerGeneration
+      sink.kind === "power"
         ? createPowerSinkNode(
             `disposal-${bin.recipeIds[0]}`,
             consumedItem,
             disposalRate,
             facility,
             bin.buildingCount,
-            powerGeneration,
+            sink.watts,
             items,
             facilities,
             ceilMode,
@@ -764,10 +730,10 @@ export function mapPlanToFlowBinFused(
     // fully satisfies all consumers.
     const unmetEdges: Array<{ binId: string; rate: number }> = [];
     for (const consumer of consumers) {
-      const alloc = allocByConsumer.get(consumer.binId) ?? 0;
+      const alloc = allocByConsumer.get(consumer.id) ?? 0;
       const unmet = consumer.rate - alloc;
       if (unmet <= MIN_VISIBLE_RATE_PER_MIN) continue;
-      unmetEdges.push({ binId: consumer.binId, rate: unmet });
+      unmetEdges.push({ binId: consumer.id, rate: unmet });
     }
     if (unmetEdges.length === 0) continue;
     const rawNodeId = ensureRawMaterialNode(itemId);
@@ -841,21 +807,6 @@ export function mapPlanToFlowBinFusedSeparated(
   const itemById = new Map(items.map((i) => [i.id, i] as const));
   const recipeById = displayRecipesById(plan, recipes);
   const facilityById = new Map(facilities.map((f) => [f.id, f] as const));
-
-  // Watts-per-bank lookup for power-generation bins — same rule as the
-  // Recipe View path above.
-  const powerGenerationFor = (recipeId: RecipeId): number | undefined => {
-    const node = plan.nodes.get(recipeId);
-    return node?.type === "recipe" ? node.powerGeneration : undefined;
-  };
-  // Env sinks (1.4 Gas Dispersing Units) share the same disposal
-  // classification / `disposal-<recipeId>` ids / allocation flow;
-  // `envSupport` (the supplied env id) is checked BEFORE
-  // `powerGeneration` when emitting the card.
-  const envSupportFor = (recipeId: RecipeId): number | undefined => {
-    const node = plan.nodes.get(recipeId);
-    return node?.type === "recipe" ? node.envSupport : undefined;
-  };
 
   const { targetItemIds, visibleImports, productionBins, disposalBins, sinkByBinId, singletonTerminalBinByTargetItem } =
     planTargetFolds(plan, recipeById, "facility");
@@ -1058,21 +1009,20 @@ export function mapPlanToFlowBinFusedSeparated(
   // those redirect to the target sink id so input edges land on the
   // sink directly, matching merged-mapper's terminal-recipe edge
   // rerouting.
-  type Entry = { instanceId: string; rate: number };
-  const producersByItem = new Map<ItemId, Entry[]>();
-  const consumersByItem = new Map<ItemId, Entry[]>();
+  const producersByItem: Endpoints = new Map();
+  const consumersByItem: Endpoints = new Map();
   for (const inst of productionInstances) {
     const id = buildingInstanceId(inst.bin.id, inst.instanceIdx);
     for (const out of inst.perBuildingOutputs) {
       if (out.rate <= MIN_VISIBLE_RATE_PER_MIN) continue;
       const arr = producersByItem.get(out.itemId) ?? [];
-      arr.push({ instanceId: id, rate: out.rate });
+      arr.push({ id, rate: out.rate });
       producersByItem.set(out.itemId, arr);
     }
     for (const inp of inst.perBuildingInputs) {
       if (inp.rate <= MIN_VISIBLE_RATE_PER_MIN) continue;
       const arr = consumersByItem.get(inp.itemId) ?? [];
-      arr.push({ instanceId: id, rate: inp.rate });
+      arr.push({ id, rate: inp.rate });
       consumersByItem.set(inp.itemId, arr);
     }
   }
@@ -1086,83 +1036,12 @@ export function mapPlanToFlowBinFusedSeparated(
     for (const inp of bin.externalInputs) {
       if (inp.rate <= MIN_VISIBLE_RATE_PER_MIN) continue;
       const arr = consumersByItem.get(inp.itemId) ?? [];
-      arr.push({ instanceId: sinkId, rate: inp.rate });
+      arr.push({ id: sinkId, rate: inp.rate });
       consumersByItem.set(inp.itemId, arr);
     }
   }
-  // Target sinks consume target items. Registered BEFORE disposal so
-  // greedy allocation gives targets priority. See the equivalent
-  // ordering note in `mapPlanToFlowBinFused` above.
-  plan.nodes.forEach((node, nodeId) => {
-    if (node.type !== "item") return;
-    // Producible-raw targets (`rawSupplyRate` set) ARE rendered: they're
-    // registered as normal consumers/sinks so the transmuter (a producer
-    // via `bin.externalOutputs`) feeds the crafted portion and the vent
-    // pickup residual feeds the mined portion. Only pure raws are skipped.
-    if (!node.isTarget || (node.isRawMaterial && node.rawSupplyRate === undefined))
-      return;
-    const userTargetRate = targetRates?.get(node.itemId) ?? node.productionRate;
-    if (userTargetRate <= MIN_VISIBLE_RATE_PER_MIN) return;
-    const arr = consumersByItem.get(node.itemId) ?? [];
-    arr.push({ instanceId: createTargetSinkId(nodeId), rate: userTargetRate });
-    consumersByItem.set(node.itemId, arr);
-  });
-  // Disposal / power bins consume items; register ONE aggregate
-  // consumer per bin (not per building — those sinks aren't visualised
-  // per-instance). Env (Gas Dispersing Unit) bins are the exception:
-  // one consumer PER vaporizer building, so each unit is its own node
-  // (the gas intake splits evenly; the allocator feeds each).
-  for (const bin of disposalBins) {
-    const recipe = recipeById.get(bin.recipeIds[0]);
-    if (!recipe || recipe.inputs.length === 0) continue;
-    const inp = recipe.inputs[0];
-    const totalRate =
-      calcRate(inp.amount, recipe.craftingTime) * bin.buildingCount;
-    const arr = consumersByItem.get(inp.itemId) ?? [];
-    const envId = envSupportFor(bin.recipeIds[0]);
-    if (envId !== undefined) {
-      const N = Math.max(1, Math.ceil(bin.buildingCount));
-      const perNode = totalRate / N;
-      if (perNode > MIN_VISIBLE_RATE_PER_MIN) {
-        for (let i = 0; i < N; i++) {
-          arr.push({
-            instanceId: `env-${bin.recipeIds[0]}-bldg${i}`,
-            rate: perNode,
-          });
-        }
-      }
-    } else {
-      arr.push({ instanceId: `disposal-${bin.recipeIds[0]}`, rate: totalRate });
-    }
-    consumersByItem.set(inp.itemId, arr);
-  }
-
-  // Metastorage imports as external producers — ONE source entry per
-  // (source, item) even in Facility View (the delivery lands in the
-  // regional depot; there is no per-building instance to split into).
-  // Mirrors the Recipe View registration above.
-  for (const imp of visibleImports) {
-    const arr = producersByItem.get(imp.itemId) ?? [];
-    arr.push({
-      instanceId: createMetastorageSourceId(imp.sourceDomain, imp.itemId),
-      rate: imp.ratePerMinute,
-    });
-    producersByItem.set(imp.itemId, arr);
-  }
-
-  // Producer→consumer allocation per item via the shared helper, same
-  // as the Recipe View path above.
-  type AllocEdge = { producerId: string; consumerId: string; rate: number };
-  const allocated = new Map<ItemId, AllocEdge[]>();
-  for (const [itemId, producers] of producersByItem.entries()) {
-    const consumers = consumersByItem.get(itemId) ?? [];
-    if (consumers.length === 0) continue;
-    const { edges } = computeTransportAllocation(
-      producers.map((p) => ({ id: p.instanceId, rate: p.rate })),
-      consumers.map((c) => ({ id: c.instanceId, rate: c.rate })),
-    );
-    allocated.set(itemId, edges);
-  }
+  const allocated = allocateTerminalFlows(plan, recipeById, disposalBins, visibleImports,
+    targetRates, "facility", producersByItem, consumersByItem);
 
   // Emit production-instance nodes. (Singleton-terminal bins were
   // excluded from `productionInstances` upstream — no guard needed
@@ -1416,8 +1295,9 @@ export function mapPlanToFlowBinFusedSeparated(
     const disposalRate =
       calcRate(inp.amount, recipe.craftingTime) * bin.buildingCount;
     if (disposalRate <= MIN_VISIBLE_RATE_PER_MIN) continue;
-    const envId = envSupportFor(bin.recipeIds[0]);
-    if (envId !== undefined) {
+    const sink = classifySink(plan, bin.recipeIds[0]);
+    if (sink.kind === "environment") {
+      const envId = sink.envId;
       const N = Math.max(1, Math.ceil(bin.buildingCount));
       // Individual buffed BUILDINGS (named + linkable), partitioned
       // across the N Gas Dispersing Units — see `buffedBuildingsForEnv`.
@@ -1446,16 +1326,15 @@ export function mapPlanToFlowBinFusedSeparated(
       }
       continue;
     }
-    const powerGeneration = powerGenerationFor(bin.recipeIds[0]);
     disposalSinkNodes.push(
-      powerGeneration
+      sink.kind === "power"
         ? createPowerSinkNode(
             `disposal-${bin.recipeIds[0]}`,
             consumedItem,
             disposalRate,
             facility,
             bin.buildingCount,
-            powerGeneration,
+            sink.watts,
             items,
             facilities,
             ceilMode,
@@ -1603,11 +1482,11 @@ export function mapPlanToFlowBinFusedSeparated(
     const pickupConsumers: { id: string; rate: number }[] = [];
     for (const consumer of consumers) {
       if (consumer.rate <= MIN_VISIBLE_RATE_PER_MIN) continue;
-      if (!emittedNodeIds.has(consumer.instanceId)) continue;
-      const alloc = allocByConsumer.get(consumer.instanceId) ?? 0;
+      if (!emittedNodeIds.has(consumer.id)) continue;
+      const alloc = allocByConsumer.get(consumer.id) ?? 0;
       const unmet = consumer.rate - alloc;
       if (unmet <= MIN_VISIBLE_RATE_PER_MIN) continue;
-      pickupConsumers.push({ id: consumer.instanceId, rate: unmet });
+      pickupConsumers.push({ id: consumer.id, rate: unmet });
     }
     const { edges: pickupEdges } = computeTransportAllocation(
       pickupProducers,
