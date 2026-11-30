@@ -258,6 +258,11 @@ function classifySink(plan: ProductionDependencyGraph, recipeId: RecipeId) {
 
 type Endpoints = Map<ItemId, { id: string; rate: number }[]>;
 
+// A visible bin flow can split into many individually small building shares.
+function allocationTolerance(count: number) {
+  return MIN_VISIBLE_RATE_PER_MIN / Math.max(1, count);
+}
+
 function allocateTerminalFlows(
   plan: ProductionDependencyGraph, recipeById: ReadonlyMap<RecipeId, Recipe>,
   disposalBins: Bin[], imports: ProductionDependencyGraph["metastorageImports"],
@@ -284,7 +289,7 @@ function allocateTerminalFlows(
     const rate = calcRate(input.amount, recipe.craftingTime) * bin.buildingCount;
     if (view === "facility" && classifySink(plan, recipeId).kind === "environment") {
       const count = Math.max(1, Math.ceil(bin.buildingCount));
-      if (rate / count <= MIN_VISIBLE_RATE_PER_MIN) continue;
+      if (rate <= MIN_VISIBLE_RATE_PER_MIN) continue;
       for (let i = 0; i < count; i++) register(consumers, input.itemId, `env-${recipeId}-bldg${i}`, rate / count);
     } else {
       register(consumers, input.itemId, `disposal-${recipeId}`, rate);
@@ -296,7 +301,11 @@ function allocateTerminalFlows(
   const allocated = new Map<ItemId, ReturnType<typeof computeTransportAllocation>["edges"]>();
   for (const [item, supplies] of producers) {
     const demands = consumers.get(item);
-    if (demands?.length) allocated.set(item, computeTransportAllocation(supplies, demands).edges);
+    if (!demands?.length) continue;
+    const tolerance = view === "facility"
+      ? allocationTolerance(supplies.length + demands.length)
+      : MIN_VISIBLE_RATE_PER_MIN;
+    allocated.set(item, computeTransportAllocation(supplies, demands, tolerance).edges);
   }
   return allocated;
 }
@@ -924,12 +933,12 @@ export function mapPlanToFlowBinFusedSeparated(
     const E = effectiveBuildingCount(plan, bin);
     const catalyst = binCatalyst(plan, bin);
     // Full-load per-building rates at the bin's formula mix.
-    const perBuildingInputsFull = bin.externalInputs.map((io) => ({
+    const perBuildingInputsFull = bin.externalInputs.filter(io => io.rate > MIN_VISIBLE_RATE_PER_MIN).map((io) => ({
       itemId: io.itemId,
       rate: io.rate / E,
       isLiquid: io.isLiquid,
     }));
-    const perBuildingOutputsFull = bin.externalOutputs.map((io) => ({
+    const perBuildingOutputsFull = bin.externalOutputs.filter(io => io.rate > MIN_VISIBLE_RATE_PER_MIN).map((io) => ({
       itemId: io.itemId,
       rate: io.rate / E,
       isLiquid: io.isLiquid,
@@ -1014,13 +1023,13 @@ export function mapPlanToFlowBinFusedSeparated(
   for (const inst of productionInstances) {
     const id = buildingInstanceId(inst.bin.id, inst.instanceIdx);
     for (const out of inst.perBuildingOutputs) {
-      if (out.rate <= MIN_VISIBLE_RATE_PER_MIN) continue;
+      if (out.rate <= 0) continue;
       const arr = producersByItem.get(out.itemId) ?? [];
       arr.push({ id, rate: out.rate });
       producersByItem.set(out.itemId, arr);
     }
     for (const inp of inst.perBuildingInputs) {
-      if (inp.rate <= MIN_VISIBLE_RATE_PER_MIN) continue;
+      if (inp.rate <= 0) continue;
       const arr = consumersByItem.get(inp.itemId) ?? [];
       arr.push({ id, rate: inp.rate });
       consumersByItem.set(inp.itemId, arr);
@@ -1399,7 +1408,6 @@ export function mapPlanToFlowBinFusedSeparated(
   for (const [itemId, edges] of allocated.entries()) {
     const sourceItem = itemById.get(itemId);
     for (const edge of edges) {
-      if (edge.rate <= MIN_VISIBLE_RATE_PER_MIN) continue;
       if (!emittedNodeIds.has(edge.producerId)) continue;
       if (!emittedNodeIds.has(edge.consumerId)) continue;
       const direction = isCycleEdge(edge.producerId, edge.consumerId)
@@ -1479,21 +1487,22 @@ export function mapPlanToFlowBinFusedSeparated(
       });
     }
     // Consumers: per-instance UNMET demand (net of byproduct edges).
+    const tolerance = allocationTolerance(consumers.length + pickupProducers.length);
     const pickupConsumers: { id: string; rate: number }[] = [];
     for (const consumer of consumers) {
-      if (consumer.rate <= MIN_VISIBLE_RATE_PER_MIN) continue;
+      if (consumer.rate <= tolerance) continue;
       if (!emittedNodeIds.has(consumer.id)) continue;
       const alloc = allocByConsumer.get(consumer.id) ?? 0;
       const unmet = consumer.rate - alloc;
-      if (unmet <= MIN_VISIBLE_RATE_PER_MIN) continue;
+      if (unmet <= tolerance) continue;
       pickupConsumers.push({ id: consumer.id, rate: unmet });
     }
     const { edges: pickupEdges } = computeTransportAllocation(
       pickupProducers,
       pickupConsumers,
+      tolerance,
     );
     for (const edge of pickupEdges) {
-      if (edge.rate <= MIN_VISIBLE_RATE_PER_MIN) continue;
       flowEdges.push(
         createEdge(
           `e${edgeIdCounter++}`,

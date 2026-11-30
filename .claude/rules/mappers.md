@@ -29,7 +29,7 @@ Phase 3 emits `plan.bins: Bin[]` + `plan.recipeBinAllocations: Map<RecipeId, Rec
 - `mapPlanToFlowBinFused` (line 59) — Recipe View, one node per bin.
 - `mapPlanToFlowBinFusedSeparated` (line 636) — Facility View, one node per ceiled building. Per-building rates are **front-loaded** via `frontLoadedProfile(E, N)` (exported, unit-tested): `effectiveBuildingCount` recovers the packer's per-variant utilisation scale `u_v` (max per-recipe slot allocation on the bin — `rateDirection` is max-normalised; equivalence-class demand-id splits may under-estimate it, which only softens the front-load — conservation holds for any `E ∈ (0, N]`), the first `⌊E⌋` buildings run at full load, the tail carries the remainder (near-integer `E < N` spreads it over two tails instead of leaving a zero-load instance). A tail whose EVERY IO rate falls under `MIN_VISIBLE_RATE_PER_MIN` **folds into the previous building** — otherwise it emits an edge-less node and trips the isolated-node integrity check (flat catalyst drains keep an instance connected, so those never fold). Grouped bins scale their formula mix **uniformly** per building (never per-formula independent front-loading — internal items balance inside each building's own inner inventory). Full load per building is port-safe: Phase 3 only enumerates variants port-feasible at full utilisation. Catalyst exception: upkeep stays flat `/ N` per PLACED building; only the ingredient portion scales with load.
 
-Both call `assertFlowIntegrity` (lines 619, 1332) before returning.
+Both classify environment, power and disposal sinks and register target demand before surplus disposal through the shared terminal allocation. Both call `assertFlowIntegrity` before returning.
 
 ## `assertFlowIntegrity` (`flow-assertions.ts:128`)
 
@@ -57,7 +57,7 @@ Signature is `(demandRate, perFacilityRate)` — NOT `(demandRate, item)`. The c
 
 ## Active-rate bin I/O
 
-Bin external rates scale with per-recipe active slot counts, not `shape.netOutputs × buildingCount`. Partial-load cases require this. The greedy producer→consumer allocator uses `MIN_VISIBLE_RATE_PER_MIN` (`src/lib/flow-thresholds.ts:39`, value `0.001`) as its cutoff — both for skipping sub-visible target/disposal/edge rates and for trimming the producer queue. Drift accepted as deliberate.
+Bin external rates scale with per-recipe active slot counts, not `shape.netOutputs × buildingCount`. Partial-load cases require this. Bin and target visibility use `MIN_VISIBLE_RATE_PER_MIN` (0.001 items/min). The aggregate mapper uses that tolerance for allocation. Facility View divides the allocation tolerance across an item’s endpoints so a visible feed can split into smaller per-building edges without disappearing.
 
 ## Raw byproducts route as edges
 

@@ -1741,3 +1741,23 @@ describe("Facility View sub-visible tail fold", () => {
     for (const r of rates) expect(r).toBeGreaterThanOrEqual(1 - 1e-6);
   });
 });
+
+test("a visible raw feed shared across buildings retains its total flow", async () => {
+  const product = ItemId.ITEM_IRON_NUGGET;
+  const trace = ItemId.ITEM_QUARTZ_SAND;
+  const recipe: Recipe = {
+    ...byproductSCCRecipes[0], craftingTime: 60,
+    inputs: [{itemId: ItemId.ITEM_IRON_ORE, amount: 1}, {itemId: trace, amount: 0.0006}],
+    outputs: [{itemId: product, amount: 1}],
+  };
+  const targets = [{itemId: product, rate: 4}];
+  const plan = await calculateProductionPlan(targets, mockItems, [recipe], mockFacilities, {
+    rawMaterials: new Set([trace, ItemId.ITEM_IRON_ORE]),
+  });
+  for (const map of [mapPlanToFlowBinFused, mapPlanToFlowBinFusedSeparated]) {
+    const flow = map(plan, mockItems, [recipe], mockFacilities, new Map([[product, 4]]));
+    const intake = flow.edges.filter(edge => edge.sourceHandle === trace)
+      .reduce((total, edge) => total + Number(edge.data?.flowRate), 0);
+    expect(intake).toBeCloseTo(0.0024, 6);
+  }
+});

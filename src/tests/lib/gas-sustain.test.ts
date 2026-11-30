@@ -593,6 +593,32 @@ describe("gas sustain: vaporizer environments", () => {
     );
     const envUnits = separated.nodes.filter((n) => n.type === "envSink");
     expect(envUnits).toHaveLength(2);
+    const perUnitIntake = envUnits.reduce((sum, node) => sum + Number(node.data.intakeRate), 0);
+    expect(perUnitIntake).toBeCloseTo(12, 3);
+    expect(perUnitIntake).toBeCloseTo(Number(envNode!.data.intakeRate), 3);
+
+    function totalsByUse(flow: typeof fused) {
+      const nodes = new Map(flow.nodes.map(node => [node.id, node]));
+      // A folded target represents both the producing recipe and delivery to the user.
+      // Its incoming edges are ingredients; its target delivery has no drawn edge.
+      const totals = new Map<string, number>();
+      for (const edge of flow.edges) {
+        const sink = nodes.get(edge.target);
+        const purpose = sink?.type === "targetSink" && sink.data.productionInfo ? "productionNode" : sink?.type;
+        const key = [edge.sourceHandle, purpose].join("/");
+        totals.set(key, (totals.get(key) ?? 0) + Number(edge.data?.flowRate));
+      }
+      for (const node of flow.nodes) {
+        if (node.type === "targetSink" && node.data.productionInfo) {
+          totals.set((node.data.item as Item).id + "/targetSink", Number(node.data.targetRate));
+        }
+      }
+      return totals;
+    }
+    const aggregate = totalsByUse(fused);
+    const perBuilding = totalsByUse(separated);
+    expect(new Set(perBuilding.keys())).toEqual(new Set(aggregate.keys()));
+    for (const [use, rate] of aggregate) expect(perBuilding.get(use)).toBeCloseTo(rate, 3);
     type CB = { facility: { id: string }; index: number; total: number; nodeId?: string };
     for (const u of envUnits) {
       const d = u.data as unknown as {

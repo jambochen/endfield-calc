@@ -850,6 +850,7 @@ const PAIR_PEEL_MAX_PRODUCERS = 64;
 export function computeTransportAllocation(
   producers: { id: string; rate: number }[],
   consumers: { id: string; rate: number }[],
+  tolerance = MIN_VISIBLE_RATE_PER_MIN,
 ): {
   edges: { producerId: string; consumerId: string; rate: number }[];
   remainingByProducer: Map<string, number>;
@@ -865,8 +866,8 @@ export function computeTransportAllocation(
   const matchesPending = (value: number): boolean =>
     pending.some(
       (demand) =>
-        demand > MIN_VISIBLE_RATE_PER_MIN &&
-        Math.abs(demand - value) <= MIN_VISIBLE_RATE_PER_MIN,
+        demand > tolerance &&
+        Math.abs(demand - value) <= tolerance,
     );
 
   // Phase 0: exact-component peeling — only when supply covers demand
@@ -875,17 +876,17 @@ export function computeTransportAllocation(
   const peeled = new Array<boolean>(consumers.length).fill(false);
   const totalSupply = producers.reduce((s, p) => s + p.rate, 0);
   const totalDemand = consumers.reduce((s, c) => s + c.rate, 0);
-  if (totalSupply >= totalDemand - MIN_VISIBLE_RATE_PER_MIN) {
+  if (totalSupply >= totalDemand - tolerance) {
     // 0a: 1↔1 exact peel. Producers are scanned in the caller's
     // registration order (Map insertion order) — 0b's captured array
     // below MUST keep the same ordering so the two phases' tie-breaks
     // stay mutually stable.
     for (let ci = 0; ci < consumers.length; ci++) {
       const demand = consumers[ci].rate;
-      if (demand <= MIN_VISIBLE_RATE_PER_MIN) continue;
+      if (demand <= tolerance) continue;
       for (const [id, avail] of remaining) {
-        if (avail <= MIN_VISIBLE_RATE_PER_MIN) continue;
-        if (Math.abs(avail - demand) <= MIN_VISIBLE_RATE_PER_MIN) {
+        if (avail <= tolerance) continue;
+        if (Math.abs(avail - demand) <= tolerance) {
           edges.push({ producerId: id, consumerId: consumers[ci].id, rate: avail });
           remaining.set(id, 0);
           peeled[ci] = true;
@@ -905,14 +906,14 @@ export function computeTransportAllocation(
     for (let ci = 0; ci < consumers.length; ci++) {
       if (peeled[ci]) continue;
       const demand = consumers[ci].rate;
-      if (demand <= MIN_VISIBLE_RATE_PER_MIN) continue;
+      if (demand <= tolerance) continue;
       outer: for (let a = 0; a < producerIds.length; a++) {
         const availA = remaining.get(producerIds[a])!;
-        if (availA <= MIN_VISIBLE_RATE_PER_MIN) continue;
+        if (availA <= tolerance) continue;
         for (let b = a + 1; b < producerIds.length; b++) {
           const availB = remaining.get(producerIds[b])!;
-          if (availB <= MIN_VISIBLE_RATE_PER_MIN) continue;
-          if (Math.abs(availA + availB - demand) <= MIN_VISIBLE_RATE_PER_MIN) {
+          if (availB <= tolerance) continue;
+          if (Math.abs(availA + availB - demand) <= tolerance) {
             edges.push({
               producerId: producerIds[a],
               consumerId: consumers[ci].id,
@@ -939,7 +940,7 @@ export function computeTransportAllocation(
     const consumer = consumers[ci];
     pending[ci] = 0; // no longer pending — being processed now
     let need = consumer.rate;
-    while (need > MIN_VISIBLE_RATE_PER_MIN) {
+    while (need > tolerance) {
       let exactId: string | undefined;
       let wholeId: string | undefined;
       let wholeAvail = 0;
@@ -950,8 +951,8 @@ export function computeTransportAllocation(
       let splitMatchId: string | undefined;
       let splitMatchAvail = Infinity;
       for (const [id, avail] of remaining) {
-        if (avail <= MIN_VISIBLE_RATE_PER_MIN) continue;
-        if (Math.abs(avail - need) <= MIN_VISIBLE_RATE_PER_MIN) {
+        if (avail <= tolerance) continue;
+        if (Math.abs(avail - need) <= tolerance) {
           exactId = id;
           break;
         }
