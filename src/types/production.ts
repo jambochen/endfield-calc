@@ -311,7 +311,7 @@ export type ProductionNode = {
  * recipe) = `ingredientPerMin + upkeepPerMin`, exact by construction
  * with upkeep charged at the solved working load. Ordinary recipes use
  * fractional facility count; proportional projectors use the load of
- * their operating sets independently of the number placed.
+ * their operating sets multiplied by the facilities per set.
  */
 export type CatalystUpkeep = {
   itemId: ItemId;

@@ -1298,10 +1298,10 @@ export interface VaporizerEnvConfig {
  * instead of deactivating). The calculator charges it proportionally
  * to load as an extra input on every recipe of the facility:
  *
- *   catalystPerCraft = ratePerMinute × craftingTime / 60
+ *   catalystPerCraft = ratePerMinute × buildingsPerLoad × craftingTime / 60
  *
  * so recipe `r` consumes `ratePerMinute × fc_r` (fc_r = the recipe's
- * fractional LP facility count). The activation port itself consumes
+ * working facility count, or set load × facilities per set). The activation port itself consumes
  * eagerly (whatever arrives, wasted while idle); the proportional
  * charge assumes the intake is throttled to the duty rate with a Pipe
  * Control Port — the same optimal-play assumption as the unmodeled
@@ -1311,8 +1311,9 @@ interface FoldedCatalystRecipe {
   /** The cloned recipe object registered in the plan's recipeMap. */
   recipe: Recipe;
   catalystItemId: ItemId;
-  /** Catalyst units folded per craft (`rate × craftingTime / 60`). */
+  /** Catalyst units per craft for the whole working set. */
   basePerCraft: number;
+  ratePerMinute: number;
   /** Original (game-data) amount of the catalyst on this input, if any. */
   originalInputAmount: number;
 }
@@ -1339,11 +1340,12 @@ function applyCatalystFolding(
       out.push(recipe);
       continue;
     }
-    const basePerCraft = (drain.ratePerMinute * recipe.craftingTime) / 60;
     const projector = recipe.projector;
     // A proportional projector consumes its feeds at working load and its
     // separate fuel at placed-set count, even when both use the same item.
     const proportional = projector?.mode === "proportional" ? projector : undefined;
+    const buildingsPerLoad = proportional ? recipe.facilitiesPerRun ?? 1 : 1;
+    const basePerCraft = drain.ratePerMinute * buildingsPerLoad * recipe.craftingTime / 60;
     const inputs = (proportional?.feeds ?? recipe.inputs).map(i => ({ ...i }));
     const catalystInput = inputs.find(i => i.itemId === drain.itemId);
     const originalInputAmount = catalystInput?.amount ?? 0;
@@ -1358,6 +1360,7 @@ function applyCatalystFolding(
       recipe: clone,
       catalystItemId: drain.itemId,
       basePerCraft,
+      ratePerMinute: drain.ratePerMinute,
       originalInputAmount,
     });
   }
@@ -1793,8 +1796,8 @@ export async function calculateProductionPlan(
       const fc = flowData.recipeFacilityCounts.get(f.recipe.id) ?? 0;
       if (!(fc > 0)) continue;
       const effective = flowData.effectiveRecipes?.get(f.recipe.id);
-      const ratePerMinute = calcRate(f.basePerCraft, f.recipe.craftingTime);
-      const upkeepPerMin = ratePerMinute * (effective?.proportionalSetLoad ?? fc);
+      const { ratePerMinute } = f;
+      const upkeepPerMin = calcRate(f.basePerCraft, f.recipe.craftingTime) * (effective?.proportionalSetLoad ?? fc);
       let ingredientPerMin = calcRate(f.originalInputAmount, f.recipe.craftingTime) * fc;
       if (effective?.proportionalSetLoad !== undefined) {
         const intake = effective.inputs.find(item => item.itemId === f.catalystItemId)?.amount ?? 0;

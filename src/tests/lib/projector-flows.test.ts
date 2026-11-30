@@ -130,13 +130,15 @@ test("a proportional projector scales all materials together while its fuel foll
 });
 
 test.each([
-  [ItemId.ITEM_GAS_INERT, 0],
-  [ItemId.ITEM_COPPER_NUGGET, 5],
-  [ItemId.ITEM_GAS_XIRANITE, 1],
-] as const)("a half-loaded proportional projector charges 3/min of catalyst %s", async (catalyst, ingredient) => {
+  [ItemId.ITEM_GAS_INERT, 0, 1],
+  [ItemId.ITEM_GAS_INERT, 0, 2],
+  [ItemId.ITEM_COPPER_NUGGET, 5, 1],
+  [ItemId.ITEM_GAS_XIRANITE, 1, 1],
+] as const)("a half-loaded proportional projector charges catalyst %s with ingredient rate %i and %i facilities per set", async (catalyst, ingredient, facilitiesPerRun) => {
   const product = ItemId.ITEM_COPPER_MING;
+  const upkeep = 3 * facilitiesPerRun;
   const recipe: Recipe = {
-    id: mixed, facilityId: FacilityId.MAGIC_SPAWNER_2, craftingTime: 60,
+    id: mixed, facilityId: FacilityId.MAGIC_SPAWNER_2, craftingTime: 60, facilitiesPerRun,
     ...projectorFlows({
       mode: "proportional",
       feeds: [{ itemId: ItemId.ITEM_COPPER_NUGGET, amount: 10 }],
@@ -146,12 +148,12 @@ test.each([
   };
   const plan = await calculateProductionPlan([{ itemId: product, rate: 5 }], items, [recipe], facilities, {
     rawMaterials: new Set([...rawMaterials, catalyst]),
-    rawCaps: new Map([[catalyst, 2 + ingredient]]),
+    rawCaps: new Map([[catalyst, upkeep - 1 + ingredient]]),
     gasSustain: { drains: new Map([[recipe.facilityId, { itemId: catalyst, ratePerMinute: 6 }]]) },
   });
-  expect(plan.nodes.get(catalyst)).toMatchObject({ productionRate: expect.closeTo(3 + ingredient, 3) });
+  expect(plan.nodes.get(catalyst)).toMatchObject({ productionRate: expect.closeTo(upkeep + ingredient, 3) });
   expect(plan.nodes.get(mixed)).toMatchObject({
-    facilityCount: 1, catalyst: { upkeepPerMin: expect.closeTo(3, 3), ingredientPerMin: expect.closeTo(ingredient, 3) },
+    facilityCount: facilitiesPerRun, catalyst: { ratePerMinute: 6, upkeepPerMin: expect.closeTo(upkeep, 3), ingredientPerMin: expect.closeTo(ingredient, 3) },
   });
   expect(plan.warnings.some(w => w.kind === "raw-over-cap")).toBe(true);
 });
