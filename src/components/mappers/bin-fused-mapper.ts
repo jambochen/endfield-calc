@@ -170,7 +170,7 @@ function displayRecipesById(plan: ProductionDependencyGraph, recipes: readonly R
   for (const node of plan.nodes.values()) {
     // Projector lanes carry the solved rates. Burn and vaporizer recipes
     // can be present only in the plan, outside the caller's recipe roster.
-    if (node.type === "recipe" && (node.recipe.fixedInput || !byId.has(node.recipeId))) {
+    if (node.type === "recipe" && (node.recipe.projector || !byId.has(node.recipeId))) {
       byId.set(node.recipeId, node.recipe);
     }
   }

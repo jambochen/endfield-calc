@@ -1,3 +1,4 @@
+import { projectorFlows } from "@/types/projector";
 import { expect, test } from "vitest";
 import { facilities, items, recipes } from "@/data";
 import {
@@ -56,11 +57,10 @@ test("two independently loaded projections producing the same item contribute on
     id: mixed,
     facilityId: FacilityId.MAGIC_SPAWNER_2,
     craftingTime: 10,
-    inputs: [feed, feed, { itemId: ItemId.ITEM_GAS_XIRANITE, amount: 1 }],
-    outputs: [product, product],
-    fixedInput: ItemId.ITEM_GAS_XIRANITE,
-    independentOutputs: true,
-    outputLoadGroups: [0, 1],
+    ...projectorFlows({
+      mode: "independent", fuel: { itemId: ItemId.ITEM_GAS_XIRANITE, amount: 1 },
+      lanes: [{ feed, product, group: 0 }, { feed, product, group: 1 }],
+    }),
   };
   const plan = await calculateProductionPlan(
     [{ itemId: product.itemId, rate: 45 }], items, [recipe], facilities, { rawMaterials },
@@ -100,5 +100,30 @@ test("layout reserves the displayed co-output rows on individual forge cards", a
     const placed = layout.nodes.find(n => n.id === card.id)!;
     // One co-output adds a name, a rate line and a top margin to the card.
     expect(placed.height).toBeGreaterThanOrEqual(169);
+  }
+});
+
+test("a proportional projector scales all materials together while its fuel follows operating sets", async () => {
+  const recipe: Recipe = {
+    id: mixed, facilityId: FacilityId.MAGIC_SPAWNER_2, craftingTime: 60, facilitiesPerRun: 2,
+    ...projectorFlows({
+      mode: "proportional",
+      feeds: [{ itemId: ItemId.ITEM_COPPER_NUGGET, amount: 10 }],
+      products: [
+        { itemId: ItemId.ITEM_COPPER_MING, amount: 10 },
+        { itemId: ItemId.ITEM_COPPER_HUI, amount: 4 },
+      ],
+      fuel: { itemId: ItemId.ITEM_GAS_XIRANITE, amount: 6 },
+    }),
+  };
+  const plan = await calculateProductionPlan(
+    [{ itemId: ItemId.ITEM_COPPER_MING, rate: 5 }, { itemId: ItemId.ITEM_COPPER_HUI, rate: 2 }],
+    items, [recipe], facilities, { rawMaterials },
+  );
+  expect(plan.lpStatus).toBe("ok");
+  expect(plan.nodes.get(mixed)).toMatchObject({ facilityCount: 2 });
+  for (const [id, rate] of [[ItemId.ITEM_COPPER_NUGGET, 5], [ItemId.ITEM_COPPER_MING, 5],
+    [ItemId.ITEM_COPPER_HUI, 2], [ItemId.ITEM_GAS_XIRANITE, 6]] as const) {
+    expect(plan.nodes.get(id)).toMatchObject({ productionRate: expect.closeTo(rate, 3) });
   }
 });

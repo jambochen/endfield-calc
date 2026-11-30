@@ -16,7 +16,7 @@ async function parallelRouteSolves(
   const count = Math.min(4, (globalThis.navigator?.hardwareConcurrency ?? 1) - 1);
   // Small continuous LPs cost less than loading and cloning a worker batch.
   if (typeof Worker === "undefined" || count < 2 || candidates.length < 8) return;
-  if (![...problem.graph.recipeNodes.values()].some(node => node.recipe.fixedInput)) return;
+  if (![...problem.graph.recipeNodes.values()].some(node => node.recipe.projector)) return;
   try {
     const size = Math.ceil(candidates.length / count);
     const batches: Promise<FlowSolveResult[]>[] = [];

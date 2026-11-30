@@ -596,7 +596,7 @@ describe("belt-minimizing producer→consumer decomposition (issue #91)", () => 
       [{ itemId: targetId, rate: 6 }],
       items,
       // Keep the original production path to exercise this regression.
-      recipes.filter((recipe) => !recipe.fixedInput && recipe.facilityId !== FacilityId.MAGIC_BALANCER_1),
+      recipes.filter((recipe) => !recipe.projector && recipe.facilityId !== FacilityId.MAGIC_BALANCER_1),
       facilities,
       { rawMaterials: ALL_RAWS },
     );
@@ -648,7 +648,7 @@ describe("belt-minimizing producer→consumer decomposition (issue #91)", () => 
       [{ itemId: targetId, rate: 6 }],
       items,
       // Keep the original production path to exercise this regression.
-      recipes.filter((recipe) => !recipe.fixedInput && recipe.facilityId !== FacilityId.MAGIC_BALANCER_1),
+      recipes.filter((recipe) => !recipe.projector && recipe.facilityId !== FacilityId.MAGIC_BALANCER_1),
       facilities,
       { rawMaterials: ALL_RAWS },
     );

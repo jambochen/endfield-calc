@@ -1,3 +1,4 @@
+import { projectorActivities, solvedProjectorFlows } from "./projector-recipe";
 /**
  * Generic LP wrapper around HiGHS (WASM).
  *
@@ -698,7 +699,23 @@ type LPModel = {
 
 function loadVariable(placedVariable: string, recipe: Recipe, inputIndex: number): string {
   const load = placedVariable.replace("x_", "load_");
-  return recipe.independentOutputs ? `${load}_${inputIndex}` : load;
+  return recipe.projector?.mode === "independent" ? `${load}_${inputIndex}` : load;
+}
+
+/** Bind each feed to the LP variable that actually consumes it. Fuel follows
+ * placed sets even if a load-dependent feed happens to use the same item.
+ */
+function* inputVariables(recipe: Recipe, placed: string) {
+  const projector = recipe.projector;
+  if (!projector) {
+    for (const item of recipe.inputs) yield { item, variable: placed };
+    return;
+  }
+  yield { item: projector.fuel, variable: placed };
+  for (const [index, activity] of projectorActivities(projector).entries()) {
+    const variable = loadVariable(placed, recipe, index);
+    for (const item of activity.inputs) yield { item, variable };
+  }
 }
 
 type ChainEnds = { placed: string; loads: string[]; link: string; loss: number };
@@ -817,58 +834,36 @@ const buildModel = (
   const chainEnds: ChainEnds[] = [];
   input.recipes.forEach((recipe, idx) => {
     const varName = `x_${idx}`;
-    variables[varName] = buildVariableCoefficients(
-      recipe,
-      itemConstraintNames,
-      input.rawMaterials,
-      input.costlessRaws,
-      input.facilityMap,
-      input.producibleRaws,
+    const coefficients = (flows: Recipe) => buildVariableCoefficients(
+      flows, itemConstraintNames, input.rawMaterials, input.costlessRaws,
+      input.facilityMap, input.producibleRaws,
     );
     recipeIndexMap.set(varName, recipe.id);
-    if (!recipe.fixedInput) return;
-
-    // x counts operating projectors. load is the belt utilization,
-    // bounded by x. Only the specified upkeep input follows x.
-    const fixed = recipe.inputs.find((item) => item.itemId === recipe.fixedInput)!;
-    const fixedRate = calcRate(fixed.amount, recipe.craftingTime);
-    const full = variables[varName];
-    const facilitiesPerRun = recipe.facilitiesPerRun ?? 1;
-    const placed: Record<string, number> = {
-      buildingCount: full.buildingCount * facilitiesPerRun,
-      power: full.power * facilitiesPerRun,
-    };
-    const balance = itemConstraintNames.get(fixed.itemId);
-    if (balance) placed[balance] = -fixedRate;
-    const fixedRawCost = input.rawMaterials.has(fixed.itemId) && !input.costlessRaws.has(fixed.itemId)
-      ? fixedRate
-      : 0;
-    placed.rawCost = fixedRawCost;
-
-    const workInputs = recipe.inputs.filter((item) => item.itemId !== recipe.fixedInput);
-    const activities = recipe.independentOutputs
-      ? recipe.outputs.map((output, index) => buildVariableCoefficients(
-          { ...recipe, inputs: [workInputs[index]], outputs: [output] },
-          itemConstraintNames, input.rawMaterials, input.costlessRaws,
-          input.facilityMap, input.producibleRaws,
-        ))
-      : [full];
-    if (!recipe.independentOutputs) {
-      if (balance) full[balance] += fixedRate;
-      full.rawCost -= fixedRawCost;
+    const projector = recipe.projector;
+    if (!projector) {
+      variables[varName] = coefficients(recipe);
+      return;
     }
-    for (const [index, activity] of activities.entries()) {
-      const loadName = loadVariable(varName, recipe, index);
-      const group = recipe.outputLoadGroups?.[index] ?? index;
+
+    // Each operating set consumes fixed fuel and occupies whole facilities.
+    const facilitiesPerRun = recipe.facilitiesPerRun ?? 1;
+    const placed = coefficients({ ...recipe, inputs: [projector.fuel], outputs: [] });
+    placed.buildingCount *= facilitiesPerRun;
+    placed.power *= facilitiesPerRun;
+    variables[varName] = placed;
+
+    const activities = projectorActivities(projector);
+    for (const [index, { inputs, outputs, group }] of activities.entries()) {
+      const activity = coefficients({ ...recipe, inputs, outputs });
       const link = `load_limit_${idx}_${group}`;
       delete activity.buildingCount;
       delete activity.power;
       activity[link] = 1;
       placed[link] = -1;
       constraints[link] = { max: 0 };
-      variables[loadName] = activity;
+      variables[loadVariable(varName, recipe, index)] = activity;
     }
-    if (recipe.chainEndpointLoads) {
+    if (recipe.chainEndpointLoads && projector.mode === "independent") {
       // n pairs with i interior squares form n-i chains: at most 2(n-i)
       // endpoints may be loaded. Choose a single mode for each whole square;
       // copper and Xiranite share that mode's resulting belt capacity.
@@ -879,7 +874,7 @@ const buildModel = (
       constraints[interiors] = { max: 0 };
       constraints[ends] = { max: 0 };
       const interiorCounts: string[] = [];
-      for (const group of new Set(recipe.outputLoadGroups)) {
+      for (const group of new Set(projector.lanes.map(lane => lane.group))) {
         const link = `load_limit_${idx}_${group}`;
         delete placed[link];
         const interior = `interior_${idx}_${group}`;
@@ -900,7 +895,6 @@ const buildModel = (
         loss: recipe.chainEndLoadLoss,
       });
     }
-    variables[varName] = placed;
     ints[varName] = 1;
   });
 
@@ -1004,10 +998,7 @@ const buildModel = (
     // new form is ~3k × 3 = 9k.
     if (capConstraintByItem.size > 0) {
       input.recipes.forEach((recipe, idx) => {
-        for (const [inputIndex, inp] of recipe.inputs.entries()) {
-          const varName = recipe.fixedInput && recipe.fixedInput !== inp.itemId
-            ? loadVariable(`x_${idx}`, recipe, inputIndex)
-            : `x_${idx}`;
+        for (const { item: inp, variable: varName } of inputVariables(recipe, `x_${idx}`)) {
           const constraintName = capConstraintByItem.get(inp.itemId);
           if (!constraintName) continue;
           const consumption = calcRate(inp.amount, recipe.craftingTime);
@@ -1213,13 +1204,13 @@ const buildModel = (
         const generation = generationByRecipe.get(recipe.id) ?? 0;
         let coef = generation - (facility?.powerConsumption ?? 0) * (recipe.facilitiesPerRun ?? 1);
         if (pumpPowerPerItemRate && pumpPowerPerItemRate.size > 0) {
-          for (const [inputIndex, inp] of recipe.inputs.entries()) {
+          for (const { item: inp, variable } of inputVariables(recipe, `x_${idx}`)) {
             if (!input.rawMaterials.has(inp.itemId)) continue;
             const perItemRate = pumpPowerPerItemRate.get(inp.itemId);
             if (!perItemRate) continue;
             const watts = calcRate(inp.amount, recipe.craftingTime) * perItemRate;
-            if (recipe.fixedInput && recipe.fixedInput !== inp.itemId) {
-              const load = variables[loadVariable(`x_${idx}`, recipe, inputIndex)];
+            if (variable !== `x_${idx}`) {
+              const load = variables[variable];
               load[rowName] = (load[rowName] ?? 0) - watts;
             } else {
               coef -= watts;
@@ -1355,17 +1346,6 @@ type ExtractedSolution = {
   powerShortfall: number;
 };
 
-// Projector capacity is constrained per lane, while the plan and its
-// edges report one flow per item across all active lanes.
-function sumItemAmounts(items: Recipe["inputs"]): Recipe["inputs"] {
-  const totals = new Map<ItemId, number>();
-  for (const { itemId, amount } of items) {
-    totals.set(itemId, (totals.get(itemId) ?? 0) + amount);
-  }
-  return [...totals].filter(([, amount]) => amount > 0)
-    .map(([itemId, amount]) => ({ itemId, amount }));
-}
-
 const extractSolution = (
   rawResult: Record<string, number | boolean | string | undefined>,
   recipeIndexMap: Map<string, RecipeId>,
@@ -1412,21 +1392,12 @@ const extractSolution = (
     const facilitiesPerRun = recipe.facilitiesPerRun ?? 1;
     fc *= facilitiesPerRun;
     facilityCounts.set(recipeId, fc);
-    if (recipe.fixedInput && fc > 0) {
-      const scale = (item: Recipe["inputs"][number], index: number) => {
+    if (recipe.projector && fc > 0) {
+      const flows = solvedProjectorFlows(recipe.projector, fc, facilitiesPerRun, index => {
         const load = rawResult[loadVariable(varName, recipe, index)];
-        return { ...item, amount: item.amount * (typeof load === "number" ? load / fc : 0) };
-      };
-      const inputs = recipe.inputs.map((item, index) =>
-        item.itemId === recipe.fixedInput
-          ? { ...item, amount: item.amount / facilitiesPerRun }
-          : scale(item, index),
-      );
-      recipe = {
-        ...recipe,
-        inputs: sumItemAmounts(inputs),
-        outputs: sumItemAmounts(recipe.outputs.map(scale)),
-      };
+        return typeof load === "number" ? load : 0;
+      });
+      recipe = { ...recipe, ...flows };
       effectiveRecipes.set(recipeId, recipe);
     }
     totalRaw +=

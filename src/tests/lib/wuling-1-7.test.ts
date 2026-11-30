@@ -194,7 +194,7 @@ test("one Bipolar Forge supplies 50 L-Cuprium per minute across two separate arr
   expect(target.productionRate).toBeCloseTo(50, 3);
   expect(gas.rawSupplyRate ?? gas.productionRate).toBeCloseTo(6, 3);
   const projectors = [...plan.nodes.values()].flatMap((node) =>
-    node.type === "recipe" && node.recipe.fixedInput
+    node.type === "recipe" && node.recipe.projector
       ? [[node.facility.id, node.facilityCount]]
       : [],
   );

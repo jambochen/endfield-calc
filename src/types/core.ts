@@ -1,3 +1,4 @@
+import type { Projector } from "@/types/projector";
 import type { ItemId, RecipeId, FacilityId, DomainId } from "@/types";
 
 type Item = {
@@ -33,12 +34,7 @@ type Recipe = {
    * `src/data/gas-sustain.ts` (1=inert, 2=water, 3=acid, 4=xiranite).
    */
   gasEnv?: number;
-  /** Input consumed at full rate for each placed facility, independent of load. */
-  fixedInput?: ItemId;
-  /** Each non-upkeep input, in order, feeds a separately loaded output. */
-  independentOutputs?: boolean;
-  /** Independently loaded outputs with the same group share a projection's belt capacity. */
-  outputLoadGroups?: number[];
+  projector?: Projector<ItemId>;
   /** Shared capacity lost at the two endpoints of a nonempty straight chain, in runs. */
   chainEndLoadLoss?: number;
   /** Per load group, capacity of a two-projection endpoint relative to a four-projection interior. */

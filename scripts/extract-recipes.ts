@@ -76,20 +76,33 @@ function fmtRecipeItemsField(
   return `    ${label}: [\n${lines.join("\n")}\n    ],`;
 }
 
+function fmtFlows(r: AutoRecipe): string[] {
+  const model = r.projector;
+  if (!model) return [fmtRecipeItemsField("inputs", r.inputs), fmtRecipeItemsField("outputs", r.outputs)];
+  const lines = ["    ...projectorFlows({", `      mode: "${model.mode}",`, `      fuel: ${fmtItemRef(model.fuel)},`];
+  if (model.mode === "proportional") {
+    lines.push(`      feeds: [${model.feeds.map(fmtItemRef).join(", ")}],`,
+      `      products: [${model.products.map(fmtItemRef).join(", ")}],`);
+  } else {
+    lines.push("      lanes: [");
+    for (const { feed, product, group } of model.lanes) {
+      lines.push(`        { feed: ${fmtItemRef(feed)}, product: ${fmtItemRef(product)}, group: ${group} },`);
+    }
+    lines.push("      ],");
+  }
+  return [...lines, "    }),"];
+}
+
 function fmtRecipe(r: AutoRecipe): string {
   const lines = [
     "  {",
     `    id: RecipeId.${idToEnumKey(r.id)},`,
-    fmtRecipeItemsField("inputs", r.inputs),
-    fmtRecipeItemsField("outputs", r.outputs),
+    ...fmtFlows(r),
     `    facilityId: FacilityId.${idToEnumKey(r.facilityId)},`,
     `    craftingTime: ${r.craftingTime},`,
   ];
   if (typeof r.gasEnv === "number") {
     lines.push(`    gasEnv: ${r.gasEnv},`);
-  }
-  if (r.fixedInput) {
-    lines.push(`    fixedInput: ItemId.${idToEnumKey(r.fixedInput)},`);
   }
   if (r.facilitiesPerRun && r.facilitiesPerRun > 1) {
     lines.push(`    facilitiesPerRun: ${r.facilitiesPerRun},`);
@@ -97,14 +110,13 @@ function fmtRecipe(r: AutoRecipe): string {
   if (r.coveredByLayout) lines.push(`    coveredByLayout: RecipeId.${idToEnumKey(r.coveredByLayout)},`);
   if (r.chainEndpointLoads) lines.push(`    chainEndpointLoads: [${r.chainEndpointLoads.join(", ")}],`);
   if (r.chainEndLoadLoss) lines.push(`    chainEndLoadLoss: ${r.chainEndLoadLoss},`);
-  if (r.independentOutputs) lines.push("    independentOutputs: true,");
-  if (r.outputLoadGroups) lines.push(`    outputLoadGroups: [${r.outputLoadGroups.join(", ")}],`);
   lines.push("  }");
   return lines.join("\n");
 }
 
 function emitDataFile(recipes: AutoRecipe[]): string {
-  const header = `import { ItemId, RecipeId, FacilityId } from "@/types/constants";
+  const header = `import { projectorFlows } from "@/types/projector";
+import { ItemId, RecipeId, FacilityId } from "@/types/constants";
 import type { Recipe } from "@/types";
 
 export const recipes: Recipe[] = [

@@ -1,3 +1,4 @@
+import { selectProjectorLanes } from "./projector-recipe";
 import type { PowerFuel, Recipe, ItemId, RecipeId } from "@/types";
 import { forcedDisposalItems } from "@/data";
 import type {
@@ -172,24 +173,11 @@ export function buildBipartiteGraph(
   // switchable lane for another. Apply that item's producer selection to
   // the lane too, keeping its matching ingredient and capacity group aligned.
   function selectOutputLanes(recipe: Recipe): Recipe {
-    if (!recipe.independentOutputs || (!activePins.size && !recipeConstraints?.size)) {
-      return recipe;
-    }
-    const keep = recipe.outputs.map(({ itemId }) => {
+    if (!activePins.size && !recipeConstraints?.size) return recipe;
+    return selectProjectorLanes(recipe, ({ itemId }) => {
       const pin = activePins.get(itemId);
       return pin ? pin === recipe.id : !recipeConstraints?.get(itemId)?.has(recipe.id);
     });
-    if (keep.every(Boolean)) return recipe;
-    const feeds = recipe.inputs.filter(({ itemId }) => itemId !== recipe.fixedInput);
-    return {
-      ...recipe,
-      inputs: [
-        ...feeds.filter((_, index) => keep[index]),
-        ...recipe.inputs.filter(({ itemId }) => itemId === recipe.fixedInput),
-      ],
-      outputs: recipe.outputs.filter((_, index) => keep[index]),
-      outputLoadGroups: recipe.outputLoadGroups?.filter((_, index) => keep[index]),
-    };
   }
 
   function traverse(itemId: ItemId) {

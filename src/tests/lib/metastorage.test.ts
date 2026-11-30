@@ -811,7 +811,7 @@ describe("computeRecipeReachability seedItems", () => {
 test("tied imports retain candidate order across reversed worker replies and a rejected batch", async () => {
   // Eight equal-cost local products qualify the route for two worker batches.
   // The projector target makes the graph eligible for parallel MIP solves.
-  const projector = recipes.find(r => r.fixedInput && !r.independentOutputs)!;
+  const projector = recipes.find(r => r.projector?.mode === "proportional")!;
   const productIds = Array.from({ length: 8 }, (_, i) => ("candidate_" + i) as ItemId);
   const raw = ItemId.ITEM_IRON_ORE;
   const inputs = [

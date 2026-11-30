@@ -1,3 +1,4 @@
+import { projectorFlows, type Projector, type OutputLane } from "../../src/types/projector";
 /**
  * Single source of truth for the auto-derived "modeled" id sets.
  *
@@ -73,7 +74,7 @@ interface RawFormationTransfer {
 function readFormations(projectors: Record<string, RawFormationProjector>) {
   const formations = new Map<
     string,
-    Pick<AutoRecipe, "facilityId" | "inputs" | "outputs" | "craftingTime" | "formulaGroupId" | "fixedInput" | "facilitiesPerRun"> & { sourceFormationIds: string[] }
+    Pick<AutoRecipe, "facilityId" | "inputs" | "outputs" | "craftingTime" | "formulaGroupId" | "projector" | "facilitiesPerRun"> & { sourceFormationIds: string[] }
   >();
   if (Object.keys(projectors).length === 0) return formations;
   const combinations = readJson<Record<string, { sourceFormationIds: string[]; targetFormationId: string }>>(
@@ -102,13 +103,13 @@ function readFormations(projectors: Record<string, RawFormationProjector>) {
         (60 * 10000);
       formations.set(`formation_${transfer.formationId}_${transfer.toItemId}_${level}`, {
         facilityId,
-        inputs: [
-          { itemId: transfer.fromItemId, amount: converted },
-          { itemId: config.consumeItem, amount: facilitiesPerRun * config.consumeRate * craftingTime / 60 },
-        ],
-        outputs: [{ itemId: transfer.toItemId, amount: converted }],
+        ...projectorFlows({
+          mode: "proportional",
+          feeds: [{ itemId: transfer.fromItemId, amount: converted }],
+          products: [{ itemId: transfer.toItemId, amount: converted }],
+          fuel: { itemId: config.consumeItem, amount: facilitiesPerRun * config.consumeRate * craftingTime / 60 },
+        }),
         craftingTime,
-        fixedInput: config.consumeItem,
         facilitiesPerRun,
         sourceFormationIds: sources,
         formulaGroupId: `group_${facilityId}_${transfer.formationId.replaceAll("_", "-")}`,
@@ -174,9 +175,7 @@ export interface AutoRecipe {
    * emits the field for env-gated recipes.
    */
   gasEnv?: number;
-  fixedInput?: string;
-  independentOutputs?: boolean;
-  outputLoadGroups?: number[];
+  projector?: Projector<string>;
   chainEndLoadLoss?: number;
   chainEndpointLoads?: number[];
   coveredByLayout?: string;
@@ -295,12 +294,12 @@ export function computeAutoModeled(): AutoModeled {
         id: `${r.id}_${facilityId}`,
         facilityId,
         formulaGroupId: `group_${facilityId}_normal`,
-        inputs: [
-          { itemId: formation.inputs[0].itemId, amount: converted },
-          { itemId: projector.consumeItem, amount: formation.facilitiesPerRun * projector.consumeRate * formation.craftingTime / 60 },
-        ],
-        outputs: [{ itemId: formation.outputs[0].itemId, amount: converted }],
-        fixedInput: projector.consumeItem,
+        ...projectorFlows({
+          mode: "proportional",
+          feeds: [{ itemId: formation.inputs[0].itemId, amount: converted }],
+          products: [{ itemId: formation.outputs[0].itemId, amount: converted }],
+          fuel: { itemId: projector.consumeItem, amount: formation.facilitiesPerRun * projector.consumeRate * formation.craftingTime / 60 },
+        }),
       };
       // Two level-one L/T sets have the same yield as one level-two
       // L/T set. Keep the overlapping layout when it enables E-Arrays.
@@ -326,17 +325,14 @@ export function computeAutoModeled(): AutoModeled {
         autoRecipes.push({
           ...first,
           id: `${first.id}_and_${second.outputs[0].itemId}`,
-          inputs: [
-            { ...first.inputs[0], amount: first.inputs[0].amount * fraction },
-            { ...second.inputs[0], amount: second.inputs[0].amount * fraction },
-            first.inputs[1],
-          ],
-          outputs: [
-            { ...first.outputs[0], amount: first.outputs[0].amount * fraction },
-            { ...second.outputs[0], amount: second.outputs[0].amount * fraction },
-          ],
-          independentOutputs: true,
-          outputLoadGroups: shareCapacity ? [0, 0] : undefined,
+          ...projectorFlows({
+            mode: "independent", fuel: first.projector!.fuel,
+            lanes: [first, second].map((source, index) => ({
+              feed: { ...source.inputs[0], amount: source.inputs[0].amount * fraction },
+              product: { ...source.outputs[0], amount: source.outputs[0].amount * fraction },
+              group: shareCapacity ? 0 : index,
+            })),
+          }),
           formulaDescId: undefined,
           combinedFormulaDescIds: [first.formulaDescId, second.formulaDescId]
             .filter((id): id is string => id !== undefined),
@@ -361,10 +357,10 @@ export function computeAutoModeled(): AutoModeled {
     const mixed = {
       ...other,
       id: `${other.id}_with_${recipe.outputs[0].itemId}`,
-      inputs: [other.inputs[0], recipe.inputs[0], other.inputs[1]],
-      outputs: [other.outputs[0], recipe.outputs[0]],
-      independentOutputs: true,
-      outputLoadGroups: [0, 0],
+      ...projectorFlows({
+        mode: "independent", fuel: other.projector!.fuel,
+        lanes: [other, recipe].map(source => ({ feed: source.inputs[0], product: source.outputs[0], group: 0 })),
+      }),
       formulaDescId: undefined,
       combinedFormulaDescIds: [other.formulaDescId, recipe.formulaDescId]
         .filter((id): id is string => id !== undefined),
@@ -378,11 +374,15 @@ export function computeAutoModeled(): AutoModeled {
   const scaleArea = (recipe: AutoRecipe, lanes: number) => {
     const original = projectorTable[recipe.facilityId].ranges[0];
     const scale = lanes / Math.min(original.width, original.depth);
-    return {
-      inputs: recipe.inputs.filter(({ itemId }) => itemId !== recipe.fixedInput)
-        .map((item) => ({ ...item, amount: item.amount * scale })),
-      outputs: recipe.outputs.map((item) => ({ ...item, amount: item.amount * scale })),
-    };
+    const model = recipe.projector!;
+    // A base transfer has one feed and product. Mixed areas already carry paired lanes.
+    const area = model.mode === "independent" ? model.lanes :
+      [{ feed: model.feeds[0], product: model.products[0], group: 0 }];
+    return area.map(({ feed, product, group }) => ({
+      feed: { ...feed, amount: feed.amount * scale },
+      product: { ...product, amount: product.amount * scale },
+      group,
+    }));
   };
   for (const [facilityId, projector] of Object.entries(projectorTable)) {
     if (projector.ranges.length !== 2) continue;
@@ -390,7 +390,7 @@ export function computeAutoModeled(): AutoModeled {
     for (const [index, first] of levelOneAreas.entries()) {
       for (const second of levelOneAreas.slice(index + 1)) {
         if (first.formulaGroupId === second.formulaGroupId ||
-            !(first.independentOutputs || second.independentOutputs)) continue;
+            !(first.projector?.mode === "independent" || second.projector?.mode === "independent")) continue;
         const modes = [first, second].flatMap((recipe) => sourceModesByArea.get(recipe.id)!);
         if (!modes.every((mode) => projector.selectableFormationIds.includes(mode))) continue;
         const areas = [
@@ -402,14 +402,10 @@ export function computeAutoModeled(): AutoModeled {
           id: `${first.id}_${facilityId}_and_${second.id}`,
           facilityId,
           formulaGroupId: `group_${facilityId}_normal`,
-          inputs: [
-            ...areas.flatMap((area) => area.inputs),
-            { itemId: projector.consumeItem, amount: projector.consumeRate * first.craftingTime / 60 },
-          ],
-          outputs: areas.flatMap((area) => area.outputs),
-          fixedInput: projector.consumeItem,
-          independentOutputs: true,
-          outputLoadGroups: areas.flatMap((area, group) => area.outputs.map(() => group)),
+          ...projectorFlows({
+            mode: "independent", fuel: { itemId: projector.consumeItem, amount: projector.consumeRate * first.craftingTime / 60 },
+            lanes: areas.flatMap((area, group) => area.map(lane => ({ ...lane, group }))),
+          }),
           formulaDescId: undefined,
           combinedFormulaDescIds: [first, second].flatMap((recipe) =>
             recipe.combinedFormulaDescIds ?? (recipe.formulaDescId ? [recipe.formulaDescId] : []),
@@ -450,13 +446,10 @@ export function computeAutoModeled(): AutoModeled {
           id: `${center.id}_${facilityId}_and_${sides.map(({ id }) => id).join("_and_")}`,
           facilityId,
           formulaGroupId: `group_${facilityId}_normal`,
-          inputs: [
-            ...areas.flatMap((area) => area.inputs),
-            { itemId: projector.consumeItem, amount: 2 * projector.consumeRate * center.craftingTime / 60 },
-          ],
-          outputs: areas.flatMap((area) => area.outputs),
-          fixedInput: projector.consumeItem,
-          outputLoadGroups: areas.flatMap((area, group) => area.outputs.map(() => group)),
+          ...projectorFlows({
+            mode: "independent", fuel: { itemId: projector.consumeItem, amount: 2 * projector.consumeRate * center.craftingTime / 60 },
+            lanes: areas.flatMap((area, group) => area.map(lane => ({ ...lane, group }))),
+          }),
           combinedFormulaDescIds: areaRecipes.flatMap((recipe) => recipe.combinedFormulaDescIds ?? []),
         });
       }
@@ -486,9 +479,9 @@ export function computeAutoModeled(): AutoModeled {
     );
     for (const center of centralArrays) {
       if (!sourceModesByArea.get(center.id)!.every(mode => projector.selectableFormationIds.includes(mode))) continue;
-      if (center.independentOutputs) {
+      if (center.projector?.mode === "independent") {
         const side = arrayRecipes.find((recipe) =>
-          recipe.facilitiesPerRun === 2 && recipe.independentOutputs &&
+          recipe.facilitiesPerRun === 2 && recipe.projector?.mode === "independent" &&
           recipe.formulaGroupId === center.formulaGroupId,
         );
         if (side) {
@@ -497,11 +490,11 @@ export function computeAutoModeled(): AutoModeled {
           // A straight chain of n opposed pairs has n-1 level-four interiors
           // and two level-two endpoints. Charge both ends once per active
           // chain: capacity = n * center + (both ends - center).
-          const interior = centerArea.outputs[0].amount;
-          const endpoints = sideAreas.outputs[0].amount;
+          const interior = centerArea[0].product.amount;
+          const endpoints = sideAreas[0].product.amount;
           // One shared load row requires the same relative loss for each feed.
-          const sameRatio = centerArea.outputs.every((output, index) =>
-            endpoints * output.amount === interior * sideAreas.outputs[index].amount,
+          const sameRatio = centerArea.every(({ product: output }, index) =>
+            endpoints * output.amount === interior * sideAreas[index].product.amount,
           );
           if (interior > endpoints && sameRatio && radiusSquared > a.width ** 2) {
             autoRecipes.push({
@@ -510,12 +503,10 @@ export function computeAutoModeled(): AutoModeled {
               facilityId,
               formulaGroupId: `group_${facilityId}_normal`,
               facilitiesPerRun: 2,
-              inputs: [
-                ...centerArea.inputs,
-                { itemId: projector.consumeItem, amount: 2 * projector.consumeRate * center.craftingTime / 60 },
-              ],
-              outputs: centerArea.outputs,
-              fixedInput: projector.consumeItem,
+              ...projectorFlows({
+                mode: "independent", lanes: centerArea,
+                fuel: { itemId: projector.consumeItem, amount: 2 * projector.consumeRate * center.craftingTime / 60 },
+              }),
               chainEndLoadLoss: (interior - endpoints) / interior,
             });
           }
@@ -524,22 +515,19 @@ export function computeAutoModeled(): AutoModeled {
             id: `${center.id}_${facilityId}_same_mode`,
             facilityId,
             formulaGroupId: `group_${facilityId}_normal`,
-            inputs: [
-              ...centerArea.inputs.map((item, index) => ({
-                ...item,
-                amount: item.amount + sideAreas.inputs[index].amount,
+            ...projectorFlows({
+              mode: "independent",
+              lanes: centerArea.map(({ feed, product, group }, i) => ({
+                feed: { ...feed, amount: feed.amount + sideAreas[i].feed.amount },
+                product: { ...product, amount: product.amount + sideAreas[i].product.amount },
+                group,
               })),
-              { itemId: projector.consumeItem, amount: 4 * projector.consumeRate * center.craftingTime / 60 },
-            ],
-            outputs: centerArea.outputs.map((item, index) => ({
-              ...item,
-              amount: item.amount + sideAreas.outputs[index].amount,
-            })),
-            fixedInput: projector.consumeItem,
+              fuel: { itemId: projector.consumeItem, amount: 4 * projector.consumeRate * center.craftingTime / 60 },
+            }),
           });
         }
       }
-      if (center.independentOutputs && radiusSquared > a.width ** 2) {
+      if (center.projector?.mode === "independent" && radiusSquared > a.width ** 2) {
         // Each corner receives two independently configured slots. Group
         // corners of the same mode with the center when applicable, keeping
         // one shared copper/Xiranite belt capacity per resulting mode.
@@ -549,34 +537,32 @@ export function computeAutoModeled(): AutoModeled {
                 (first.formulaGroupId === center.formulaGroupId || sourceModesByArea.get(first.id)!.length === 2)) continue;
             const areas = [center, first, second];
             const groups = new Map<string | undefined, number>();
-            const products = new Map<string, { input: RecipeItemRef; output: RecipeItemRef; group: number }>();
+            const lanes = new Map<string, OutputLane<string>>();
             for (const area of areas) {
               const group = groups.get(area.formulaGroupId) ?? groups.size;
               groups.set(area.formulaGroupId, group);
               const scaled = scaleArea(area, a.width);
-              for (const [i, output] of scaled.outputs.entries()) {
-                const existing = products.get(output.itemId);
+              for (const { feed, product } of scaled) {
+                const key = `${group}:${feed.itemId}:${product.itemId}`;
+                const existing = lanes.get(key);
                 if (existing) {
-                  existing.input.amount += scaled.inputs[i].amount;
-                  existing.output.amount += output.amount;
+                  existing.feed.amount += feed.amount;
+                  existing.product.amount += product.amount;
                 } else {
-                  products.set(output.itemId, { input: scaled.inputs[i], output, group });
+                  lanes.set(key, { feed, product, group });
                 }
               }
             }
-            const flows = [...products.values()];
             autoRecipes.push({
               ...center,
               id: `formation_${facilityId}_center_${modeName(center)}_corners_${modeName(first)}_and_${modeName(second)}`,
               facilityId,
               formulaGroupId: `group_${facilityId}_normal`,
-              inputs: [
-                ...flows.map(flow => flow.input),
-                { itemId: projector.consumeItem, amount: 4 * projector.consumeRate * center.craftingTime / 60 },
-              ],
-              outputs: flows.map(flow => flow.output),
-              fixedInput: projector.consumeItem,
-              outputLoadGroups: flows.map(flow => flow.group),
+              ...projectorFlows({
+                mode: "independent",
+                fuel: { itemId: projector.consumeItem, amount: 4 * projector.consumeRate * center.craftingTime / 60 },
+                lanes: [...lanes.values()],
+              }),
               combinedFormulaDescIds: [...new Set(areas.flatMap(area => area.combinedFormulaDescIds ?? []))],
             });
           }
@@ -595,14 +581,10 @@ export function computeAutoModeled(): AutoModeled {
           id: `${center.id}_${facilityId}_with_${side.outputs.map(({ itemId }) => itemId).join("_and_")}`,
           facilityId,
           formulaGroupId: `group_${facilityId}_normal`,
-          inputs: [
-            ...areas.flatMap((area) => area.inputs),
-            { itemId: projector.consumeItem, amount: 4 * projector.consumeRate * center.craftingTime / 60 },
-          ],
-          outputs: areas.flatMap((area) => area.outputs),
-          fixedInput: projector.consumeItem,
-          independentOutputs: true,
-          outputLoadGroups: areas.flatMap((area, group) => area.outputs.map(() => group)),
+          ...projectorFlows({
+            mode: "independent", fuel: { itemId: projector.consumeItem, amount: 4 * projector.consumeRate * center.craftingTime / 60 },
+            lanes: areas.flatMap((area, group) => area.map(lane => ({ ...lane, group }))),
+          }),
           formulaDescId: undefined,
           combinedFormulaDescIds: [center, side].flatMap((recipe) =>
             recipe.combinedFormulaDescIds ?? (recipe.formulaDescId ? [recipe.formulaDescId] : []),
@@ -614,15 +596,15 @@ export function computeAutoModeled(): AutoModeled {
     // slots on every forge are independent, so an entire square can be set
     // to any mode, including Equilibrium with balanced L and T projections.
     const chainModes = arrayRecipes.flatMap(interior => {
-      if (!interior.independentOutputs || interior.facilitiesPerRun !== 4) return [];
+      if (interior.projector?.mode !== "independent" || interior.facilitiesPerRun !== 4) return [];
       const end = cornerModes.find(area => area.formulaGroupId === interior.formulaGroupId);
       if (!end) return [];
       const area = scaleArea(interior, a.width);
       const endpoint = scaleArea(end, a.width);
-      const [first] = area.outputs;
-      const endpointAmount = (itemId: string) => endpoint.outputs.find(item => item.itemId === itemId)?.amount;
+      const first = area[0].product;
+      const endpointAmount = (itemId: string) => endpoint.find(lane => lane.product.itemId === itemId)?.product.amount;
       const fraction = (endpointAmount(first.itemId) ?? 0) / first.amount;
-      if (fraction <= 0 || !area.outputs.every(item => endpointAmount(item.itemId) === fraction * item.amount)) return [];
+      if (fraction <= 0 || !area.every(({ product }) => endpointAmount(product.itemId) === fraction * product.amount)) return [];
       return [{ interior, area, fraction }];
     });
     if (radiusSquared > a.width ** 2 && chainModes.length > 1) {
@@ -638,14 +620,12 @@ export function computeAutoModeled(): AutoModeled {
         facilityId,
         formulaGroupId: `group_${facilityId}_normal`,
         facilitiesPerRun: 2,
-        inputs: [
-          ...chainModes.flatMap(mode => mode.area.inputs),
-          { itemId: projector.consumeItem, amount: 2 * projector.consumeRate * interior.craftingTime / 60 },
-        ],
-        outputs: chainModes.flatMap(mode => mode.area.outputs),
-        outputLoadGroups: chainModes.flatMap((mode, group) => mode.area.outputs.map(() => group)),
+        ...projectorFlows({
+          mode: "independent",
+          fuel: { itemId: projector.consumeItem, amount: 2 * projector.consumeRate * interior.craftingTime / 60 },
+          lanes: chainModes.flatMap((mode, group) => mode.area.map(lane => ({ ...lane, group }))),
+        }),
         chainEndpointLoads: chainModes.map(mode => mode.fraction),
-        fixedInput: projector.consumeItem,
         combinedFormulaDescIds: chainModes.flatMap(mode => mode.interior.combinedFormulaDescIds ?? []),
       });
     }
