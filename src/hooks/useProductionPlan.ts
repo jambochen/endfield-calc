@@ -16,12 +16,11 @@ import type {
   FacilityId,
   Item,
   ItemId,
-  Recipe,
   RecipeId,
   PlanWarning,
   ProductionDependencyGraph,
 } from "@/types";
-import type { MetastorageRouteConfig } from "@/types/metastorage";
+import type { PlanningRegion } from "./usePlanningRegion";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { useProductionStats } from "./useProductionStats";
@@ -206,13 +205,9 @@ function formatPlanWarning(
  * transferred item) and consulted by the auto-prune effect so an
  * import-only target survives while its route is live.
  */
-export function useProductionPlan(
-  availableRecipes: readonly Recipe[],
-  regionRawMaterials: ReadonlySet<ItemId>,
-  facilityCaps?: ReadonlyMap<FacilityId, number>,
-  rawMaterialCaps?: ReadonlyMap<ItemId, number>,
-  metastorageRoutes?: readonly MetastorageRouteConfig[],
-) {
+export function useProductionPlan(region: PlanningRegion) {
+  const { availableRecipes, regionRawMaterials, facilityCaps, rawMaterialCaps, metastorageRoutes,
+    producibleItems, availableRecipeIds, importableItems } = region;
   const { t } = useTranslation("app");
 
   const initialState = useMemo(() => decodePlanHash(window.location.hash.slice(1)), []);
@@ -393,51 +388,6 @@ export function useProductionPlan(
 
   // Auto-prune effect.
   //
-  // When `availableRecipes` shrinks (user toggled a tech off, deactivated
-  // a domain, etc., or loaded a URL/file plan whose targets reference
-  // facilities the current settings don't unlock), drop any state that
-  // can no longer be honoured:
-  //   - targets whose item is not produced by any available recipe
-  //   - recipeOverrides whose chosen recipe is no longer available
-  //   - manualRawMaterials whose item exists in `items` but is neither
-  //     a forced raw nor producible (defensive — the user's pin is
-  //     respected unless the chain is genuinely broken)
-  //
-  // Fires a single sonner toast summarising the total removed. The
-  // initial-mount fire-once is intentional: it surfaces "your URL/file
-  // plan was incompatible with your saved AIC settings" without a
-  // dedicated import-warning code path.
-  //
-  // **One render cycle**: this effect's setters fire after the first
-  // render; React re-renders the hook with pruned state, then the calc
-  // effect runs against clean inputs. A user may briefly see "error"
-  // state if the calc effect raced to render first, but it self-heals
-  // on the next render.
-  const reachableProducibleItems = useMemo(() => {
-    const out = new Set<ItemId>();
-    for (const r of availableRecipes) {
-      for (const o of r.outputs) out.add(o.itemId);
-    }
-    return out;
-  }, [availableRecipes]);
-
-  const availableRecipeIds = useMemo(
-    () => new Set(availableRecipes.map((r) => r.id)),
-    [availableRecipes],
-  );
-
-  // Items obtainable via a live Metastorage route. A target with no
-  // local producer is still honourable while importable, so the prune
-  // below must not drop it; disabling the route shrinks this set and
-  // the prune then fires (mirroring the recipe-shrink behaviour).
-  const metastorageImportableItems = useMemo(() => {
-    const out = new Set<ItemId>();
-    for (const route of metastorageRoutes ?? []) {
-      for (const itemId of route.itemCosts.keys()) out.add(itemId);
-    }
-    return out;
-  }, [metastorageRoutes]);
-
   // Debounced overlay visibility: only flip true if `isCalculating`
   // stays true for >300ms. Sub-300ms calcs (the common case at
   // 65-230ms) resolve before the timer fires, so the overlay never
@@ -533,53 +483,13 @@ export function useProductionPlan(
   // on the next render. Sits AFTER the optimizer hook because a target
   // prune must clear its per-edit context (indices shift).
   useEffect(() => {
-    let removedOverrides = 0;
-    let removedRaws = 0;
-
-    const nextTargets = targets.filter(
-      (t) =>
-        reachableProducibleItems.has(t.itemId) ||
-        metastorageImportableItems.has(t.itemId),
-    );
+    const canSource = (item: ItemId) => producibleItems.has(item) || importableItems.has(item);
+    const nextTargets = targets.filter(target => canSource(target.itemId));
+    const nextOverrides = new Map([...recipeOverrides].filter(([, recipe]) => availableRecipeIds.has(recipe)));
+    const nextRaws = new Set([...manualRawMaterials].filter(item => canSource(item) || regionRawMaterials.has(item)));
     const removedTargets = targets.length - nextTargets.length;
-
-    const nextOverrides = new Map<ItemId, RecipeId>();
-    for (const [itemId, recipeId] of recipeOverrides) {
-      if (availableRecipeIds.has(recipeId)) {
-        nextOverrides.set(itemId, recipeId);
-      } else {
-        removedOverrides++;
-      }
-    }
-
-    const nextRaws = new Set<ItemId>();
-    for (const itemId of manualRawMaterials) {
-      // Keep a manual raw iff the item is either producible (in
-      // `reachableProducibleItems`, i.e. an output of at least one
-      // recipe in the strict `availableRecipes` set) OR a region-
-      // available raw (always-available in the current factory — pin
-      // is redundant but harmless).
-      //
-      // Drop pins on items that are completely unreachable: no
-      // available recipe produces them, not a regional raw, AND not
-      // Metastorage-importable here. Rationale: a manual-raw pin on an
-      // unsourceable item in the current region is meaningless — there's
-      // no chain to override. Cuprium-in-Valley-IV pins get dropped
-      // here; the user gets a toast and the affected target (if any) is
-      // auto-pruned too. An importable item is a legitimate pin target
-      // (hand-feed it as a raw, freeing the route for another item), so
-      // it survives — symmetric with the target-prune predicate above.
-      if (
-        reachableProducibleItems.has(itemId) ||
-        regionRawMaterials.has(itemId) ||
-        metastorageImportableItems.has(itemId)
-      ) {
-        nextRaws.add(itemId);
-      } else {
-        removedRaws++;
-      }
-    }
-
+    const removedOverrides = recipeOverrides.size - nextOverrides.size;
+    const removedRaws = manualRawMaterials.size - nextRaws.size;
     const total = removedTargets + removedOverrides + removedRaws;
     if (total === 0) return;
 
@@ -609,9 +519,9 @@ export function useProductionPlan(
     // double toast. So declaring the full dep set is safe (and
     // ESLint-honest) — the second pass exits before any state writes.
   }, [
-    reachableProducibleItems,
+    producibleItems,
     availableRecipeIds,
-    metastorageImportableItems,
+    importableItems,
     targets,
     recipeOverrides,
     manualRawMaterials,
