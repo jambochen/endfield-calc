@@ -1,3 +1,4 @@
+import type { EffectiveRecipe } from "./calculator-types";
 import { projectorActivities, solvedProjectorFlows } from "./projector-recipe";
 /**
  * Generic LP wrapper around HiGHS (WASM).
@@ -509,7 +510,7 @@ export type LPInput = {
 export type LPSolution = {
   feasible: true;
   facilityCounts: Map<RecipeId, number>;
-  effectiveRecipes: Map<RecipeId, Recipe>;
+  effectiveRecipes: Map<RecipeId, EffectiveRecipe>;
   /** Per-item deficit to propagate to upstream producers (only populated for items with `type: "disposal-slack"` in the input). */
   disposalDeficits: Map<ItemId, number>;
   /**
@@ -880,7 +881,11 @@ const buildModel = (
         const interior = `interior_${idx}_${group}`;
         const end = `end_${idx}_${group}`;
         variables[interior] = { [link]: -1, [interiors]: 1, [ends]: 2 };
-        variables[end] = { [link]: -recipe.chainEndpointLoads[group], [ends]: 1 };
+        const capacity = recipe.chainEndpointLoads[group];
+        if (!Number.isInteger(group) || group < 0 || !Number.isFinite(capacity) || capacity < 0) {
+          throw new Error(`Invalid chain endpoint capacity for ${recipe.id} group ${group}`);
+        }
+        variables[end] = { [link]: -capacity, [ends]: 1 };
         ints[interior] = 1;
         ints[end] = 1;
         interiorCounts.push(interior);
@@ -1331,7 +1336,7 @@ const buildModel = (
 
 type ExtractedSolution = {
   facilityCounts: Map<RecipeId, number>;
-  effectiveRecipes: Map<RecipeId, Recipe>;
+  effectiveRecipes: Map<RecipeId, EffectiveRecipe>;
   disposalDeficits: Map<ItemId, number>;
   disposalSurpluses: Map<ItemId, number>;
   rawCapOveruse: Map<ItemId, number>;
@@ -1368,7 +1373,7 @@ const extractSolution = (
   for (const r of recipes) recipesById.set(r.id, r);
 
   const facilityCounts = new Map<RecipeId, number>();
-  const effectiveRecipes = new Map<RecipeId, Recipe>();
+  const effectiveRecipes = new Map<RecipeId, EffectiveRecipe>();
   let totalRaw = 0;
   let totalBuildings = 0;
   let totalPower = 0;
@@ -1393,12 +1398,17 @@ const extractSolution = (
     fc *= facilitiesPerRun;
     facilityCounts.set(recipeId, fc);
     if (recipe.projector && fc > 0) {
-      const flows = solvedProjectorFlows(recipe.projector, fc, facilitiesPerRun, index => {
+      const loadAt = (index: number) => {
         const load = rawResult[loadVariable(varName, recipe, index)];
         return typeof load === "number" ? load : 0;
-      });
-      recipe = { ...recipe, ...flows };
-      effectiveRecipes.set(recipeId, recipe);
+      };
+      const effective: EffectiveRecipe = {
+        ...recipe,
+        ...solvedProjectorFlows(recipe.projector, fc, facilitiesPerRun, loadAt),
+      };
+      if (recipe.projector.mode === "proportional") effective.proportionalSetLoad = loadAt(0);
+      effectiveRecipes.set(recipeId, effective);
+      recipe = effective;
     }
     totalRaw +=
       (rawCostPerFacility(recipe, rawMaterials, costlessRaws) +

@@ -30,6 +30,31 @@ import { existsSync } from "node:fs";
 import { readJson, readJsonWithHashIdsAsStrings } from "./io";
 import { tablePath } from "./paths";
 
+/** Align the same conversion at two projection depths. Ambiguous or missing
+ * counterparts cannot form a same-mode layout. Preserve interior lane order.
+ */
+export function matchProjectionLanes(interior: OutputLane<string>[], endpoint: OutputLane<string>[]) {
+  if (!interior.length || interior.length !== endpoint.length) return;
+  const remaining = new Set(endpoint);
+  const pairs = [];
+  for (const lane of interior) {
+    const matches = endpoint.filter(other => other.group === lane.group &&
+      other.feed.itemId === lane.feed.itemId && other.product.itemId === lane.product.itemId);
+    if (matches.length !== 1 || !remaining.delete(matches[0])) return;
+    pairs.push({ interior: lane, endpoint: matches[0] });
+  }
+  return pairs;
+}
+
+function endpointFraction(pairs: NonNullable<ReturnType<typeof matchProjectionLanes>>) {
+  const { interior, endpoint } = pairs[0];
+  const full = interior.product.amount;
+  const end = endpoint.product.amount;
+  if (!(full > 0 && end > 0)) return;
+  if (pairs.every(pair => pair.endpoint.product.amount * full === pair.interior.product.amount * end &&
+      pair.endpoint.feed.amount * full === pair.interior.feed.amount * end)) return end / full;
+}
+
 export const GROUP_A_ALLOWLIST: ReadonlySet<string> = new Set([
   "loader_1",
   "pump_1",
@@ -484,19 +509,13 @@ export function computeAutoModeled(): AutoModeled {
           recipe.facilitiesPerRun === 2 && recipe.projector?.mode === "independent" &&
           recipe.formulaGroupId === center.formulaGroupId,
         );
-        if (side) {
-          const centerArea = scaleArea(center, a.width);
-          const sideAreas = scaleArea(side, 2 * a.width);
-          // A straight chain of n opposed pairs has n-1 level-four interiors
-          // and two level-two endpoints. Charge both ends once per active
-          // chain: capacity = n * center + (both ends - center).
-          const interior = centerArea[0].product.amount;
-          const endpoints = sideAreas[0].product.amount;
-          // One shared load row requires the same relative loss for each feed.
-          const sameRatio = centerArea.every(({ product: output }, index) =>
-            endpoints * output.amount === interior * sideAreas[index].product.amount,
-          );
-          if (interior > endpoints && sameRatio && radiusSquared > a.width ** 2) {
+        const pairs = side && matchProjectionLanes(scaleArea(center, a.width), scaleArea(side, 2 * a.width));
+        if (pairs) {
+          // A straight chain has n−1 interiors and two endpoints. Each
+          // lane must lose the same proportion for one loss row to suffice.
+          const fraction = endpointFraction(pairs);
+          const first = pairs[0];
+          if (fraction !== undefined && fraction < 1 && radiusSquared > a.width ** 2) {
             autoRecipes.push({
               ...center,
               id: `formation_${facilityId}_straight_chain_${modeName(center)}`,
@@ -504,10 +523,10 @@ export function computeAutoModeled(): AutoModeled {
               formulaGroupId: `group_${facilityId}_normal`,
               facilitiesPerRun: 2,
               ...projectorFlows({
-                mode: "independent", lanes: centerArea,
+                mode: "independent", lanes: pairs.map(pair => pair.interior),
                 fuel: { itemId: projector.consumeItem, amount: 2 * projector.consumeRate * center.craftingTime / 60 },
               }),
-              chainEndLoadLoss: (interior - endpoints) / interior,
+              chainEndLoadLoss: (first.interior.product.amount - first.endpoint.product.amount) / first.interior.product.amount,
             });
           }
           autoRecipes.push({
@@ -517,9 +536,9 @@ export function computeAutoModeled(): AutoModeled {
             formulaGroupId: `group_${facilityId}_normal`,
             ...projectorFlows({
               mode: "independent",
-              lanes: centerArea.map(({ feed, product, group }, i) => ({
-                feed: { ...feed, amount: feed.amount + sideAreas[i].feed.amount },
-                product: { ...product, amount: product.amount + sideAreas[i].product.amount },
+              lanes: pairs.map(({ interior: { feed, product, group }, endpoint }) => ({
+                feed: { ...feed, amount: feed.amount + endpoint.feed.amount },
+                product: { ...product, amount: product.amount + endpoint.product.amount },
                 group,
               })),
               fuel: { itemId: projector.consumeItem, amount: 4 * projector.consumeRate * center.craftingTime / 60 },
@@ -601,10 +620,9 @@ export function computeAutoModeled(): AutoModeled {
       if (!end) return [];
       const area = scaleArea(interior, a.width);
       const endpoint = scaleArea(end, a.width);
-      const first = area[0].product;
-      const endpointAmount = (itemId: string) => endpoint.find(lane => lane.product.itemId === itemId)?.product.amount;
-      const fraction = (endpointAmount(first.itemId) ?? 0) / first.amount;
-      if (fraction <= 0 || !area.every(({ product }) => endpointAmount(product.itemId) === fraction * product.amount)) return [];
+      const pairs = matchProjectionLanes(area, endpoint);
+      const fraction = pairs && endpointFraction(pairs);
+      if (fraction === undefined) return [];
       return [{ interior, area, fraction }];
     });
     if (radiusSquared > a.width ** 2 && chainModes.length > 1) {

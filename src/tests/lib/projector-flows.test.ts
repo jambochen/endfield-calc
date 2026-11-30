@@ -1,3 +1,4 @@
+import { solveLP } from "@/lib/lp-solver";
 import { projectorFlows } from "@/types/projector";
 import { expect, test } from "vitest";
 import { facilities, items, recipes } from "@/data";
@@ -126,4 +127,50 @@ test("a proportional projector scales all materials together while its fuel foll
     [ItemId.ITEM_COPPER_HUI, 2], [ItemId.ITEM_GAS_XIRANITE, 6]] as const) {
     expect(plan.nodes.get(id)).toMatchObject({ productionRate: expect.closeTo(rate, 3) });
   }
+});
+
+test.each([
+  [ItemId.ITEM_GAS_INERT, 0],
+  [ItemId.ITEM_COPPER_NUGGET, 5],
+  [ItemId.ITEM_GAS_XIRANITE, 1],
+] as const)("a half-loaded proportional projector charges 3/min of catalyst %s", async (catalyst, ingredient) => {
+  const product = ItemId.ITEM_COPPER_MING;
+  const recipe: Recipe = {
+    id: mixed, facilityId: FacilityId.MAGIC_SPAWNER_2, craftingTime: 60,
+    ...projectorFlows({
+      mode: "proportional",
+      feeds: [{ itemId: ItemId.ITEM_COPPER_NUGGET, amount: 10 }],
+      products: [{ itemId: product, amount: 10 }],
+      fuel: { itemId: ItemId.ITEM_GAS_XIRANITE, amount: 1 },
+    }),
+  };
+  const plan = await calculateProductionPlan([{ itemId: product, rate: 5 }], items, [recipe], facilities, {
+    rawMaterials: new Set([...rawMaterials, catalyst]),
+    rawCaps: new Map([[catalyst, 2 + ingredient]]),
+    gasSustain: { drains: new Map([[recipe.facilityId, { itemId: catalyst, ratePerMinute: 6 }]]) },
+  });
+  expect(plan.nodes.get(catalyst)).toMatchObject({ productionRate: expect.closeTo(3 + ingredient, 3) });
+  expect(plan.nodes.get(mixed)).toMatchObject({
+    facilityCount: 1, catalyst: { upkeepPerMin: expect.closeTo(3, 3), ingredientPerMin: expect.closeTo(ingredient, 3) },
+  });
+  expect(plan.warnings.some(w => w.kind === "raw-over-cap")).toBe(true);
+});
+
+
+test("a chain cannot enter the LP with a missing endpoint capacity", async () => {
+  const recipe: Recipe = {
+    id: mixed, facilityId: FacilityId.MAGIC_SPAWNER_2, craftingTime: 60,
+    chainEndpointLoads: [0.5],
+    ...projectorFlows({
+      mode: "independent",
+      lanes: [{ feed: { itemId: ItemId.ITEM_COPPER_NUGGET, amount: 10 },
+        product: { itemId: ItemId.ITEM_COPPER_MING, amount: 10 }, group: 1 }],
+      fuel: { itemId: ItemId.ITEM_GAS_XIRANITE, amount: 1 },
+    }),
+  };
+  await expect(solveLP({
+    recipes: [recipe], rawMaterials, costlessRaws: new Set(),
+    facilityMap: new Map(facilities.map(facility => [facility.id, facility])),
+    itemConstraints: new Map([[ItemId.ITEM_COPPER_MING, { type: "min", rhs: 5 }]]),
+  })).rejects.toThrow(`Invalid chain endpoint capacity for ${mixed} group 1`);
 });

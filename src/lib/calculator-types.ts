@@ -73,10 +73,13 @@ export type MetastorageFlow = {
   ttvOverusePerMinute: number;
 };
 
+/** Per-building material rates after solving a projector's actual load. */
+export type EffectiveRecipe = Recipe & { proportionalSetLoad?: number };
+
 export type FlowData = {
   itemDemands: Map<ItemId, number>;
   recipeFacilityCounts: Map<RecipeId, number>;
-  effectiveRecipes?: ReadonlyMap<RecipeId, Recipe>;
+  effectiveRecipes?: ReadonlyMap<RecipeId, EffectiveRecipe>;
   metastorageFlows: MetastorageFlow[];
   /**
    * Per-item vent/mine draw (items/min) for `producibleRaws` — the value

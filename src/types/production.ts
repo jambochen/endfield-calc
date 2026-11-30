@@ -309,10 +309,9 @@ export type ProductionNode = {
  * of working time, so the charge is load-proportional. Invariant: the
  * node's total intake of `itemId` (as solved by the LP on the folded
  * recipe) = `ingredientPerMin + upkeepPerMin`, exact by construction
- * even for synthetic recipes, with `upkeepPerMin = ratePerMinute ×
- * facilityCount` (fractional — a partially-loaded building only burns
- * fuel while working, assuming its eager activation port is throttled
- * to the duty rate).
+ * with upkeep charged at the solved working load. Ordinary recipes use
+ * fractional facility count; proportional projectors use the load of
+ * their operating sets independently of the number placed.
  */
 export type CatalystUpkeep = {
   itemId: ItemId;

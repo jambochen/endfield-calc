@@ -1,3 +1,4 @@
+import { projectorFlows } from "@/types/projector";
 import type {
   Item,
   Recipe,
@@ -1339,19 +1340,19 @@ function applyCatalystFolding(
       continue;
     }
     const basePerCraft = (drain.ratePerMinute * recipe.craftingTime) / 60;
-    const inputs = recipe.inputs.map((i) => ({ ...i }));
-    const catalystInput = inputs.find((i) => i.itemId === drain.itemId);
+    const projector = recipe.projector;
+    // A proportional projector consumes its feeds at working load and its
+    // separate fuel at placed-set count, even when both use the same item.
+    const proportional = projector?.mode === "proportional" ? projector : undefined;
+    const inputs = (proportional?.feeds ?? recipe.inputs).map(i => ({ ...i }));
+    const catalystInput = inputs.find(i => i.itemId === drain.itemId);
     const originalInputAmount = catalystInput?.amount ?? 0;
-    if (catalystInput) {
-      catalystInput.amount = originalInputAmount + basePerCraft;
-    } else {
-      inputs.push({ itemId: drain.itemId, amount: basePerCraft });
-    }
-    const clone: Recipe = {
-      ...recipe,
-      inputs,
-      outputs: recipe.outputs.map((o) => ({ ...o })),
-    };
+    if (catalystInput) catalystInput.amount += basePerCraft;
+    else inputs.push({ itemId: drain.itemId, amount: basePerCraft });
+
+    const clone: Recipe = proportional
+      ? { ...recipe, ...projectorFlows({ ...proportional, feeds: inputs }) }
+      : { ...recipe, inputs, outputs: recipe.outputs.map(o => ({ ...o })) };
     out.push(clone);
     folded.push({
       recipe: clone,
@@ -1785,19 +1786,22 @@ export async function calculateProductionPlan(
     // Catalyst contract (the plan-level channel display code consumes,
     // mirroring `powerGeneration` / `envSupport`): decompose each active
     // folded clone's catalyst intake into genuine ingredient vs charged
-    // upkeep. The folded amounts are static (load-proportional fuel, no
-    // post-solve rescaling), so the decomposition is exact by
-    // construction for synthetic recipes and region recipes alike.
+    // upkeep. Proportional projectors have a separate solved working load; their
+    // placed count includes idle capacity.
     const catalystByRecipe = new Map<RecipeId, CatalystUpkeep>();
     for (const f of foldedCatalysts) {
       const fc = flowData.recipeFacilityCounts.get(f.recipe.id) ?? 0;
       if (!(fc > 0)) continue;
+      const effective = flowData.effectiveRecipes?.get(f.recipe.id);
+      const ratePerMinute = calcRate(f.basePerCraft, f.recipe.craftingTime);
+      const upkeepPerMin = ratePerMinute * (effective?.proportionalSetLoad ?? fc);
+      let ingredientPerMin = calcRate(f.originalInputAmount, f.recipe.craftingTime) * fc;
+      if (effective?.proportionalSetLoad !== undefined) {
+        const intake = effective.inputs.find(item => item.itemId === f.catalystItemId)?.amount ?? 0;
+        ingredientPerMin = Math.max(0, calcRate(intake, f.recipe.craftingTime) * fc - upkeepPerMin);
+      }
       catalystByRecipe.set(f.recipe.id, {
-        itemId: f.catalystItemId,
-        ratePerMinute: calcRate(f.basePerCraft, f.recipe.craftingTime),
-        upkeepPerMin: calcRate(f.basePerCraft, f.recipe.craftingTime) * fc,
-        ingredientPerMin:
-          calcRate(f.originalInputAmount, f.recipe.craftingTime) * fc,
+        itemId: f.catalystItemId, ratePerMinute, upkeepPerMin, ingredientPerMin,
       });
     }
 
