@@ -10,13 +10,14 @@
  *   3. Real `@/data` — Wuling plans fed by the Valley IV route.
  *   4. `computeRecipeReachability` — seed-items closure.
  */
-import { describe, test, expect } from "vitest";
+import { describe, test, expect, vi } from "vitest";
 import {
   solveLP,
   type LPInput,
   type LPMetastorageImport,
 } from "@/lib/lp-solver";
 import { calculateProductionPlan } from "@/lib/calculator";
+import { solveBatch, type CandidateBatch } from "@/lib/route-problem";
 import { computeRecipeReachability } from "@/lib/recipe-reachability";
 import {
   items,
@@ -805,4 +806,56 @@ describe("computeRecipeReachability seedItems", () => {
     expect(runnableRecipes).toHaveLength(0);
     expect(blockedRecipes).toHaveLength(1);
   });
+});
+
+test("tied imports retain candidate order across reversed worker replies and a rejected batch", async () => {
+  // Eight equal-cost local products qualify the route for two worker batches.
+  // The projector target makes the graph eligible for parallel MIP solves.
+  const projector = recipes.find(r => r.fixedInput && !r.independentOutputs)!;
+  const productIds = Array.from({ length: 8 }, (_, i) => ("candidate_" + i) as ItemId);
+  const raw = ItemId.ITEM_IRON_ORE;
+  const inputs = [
+    ...items,
+    ...productIds.map(id => ({ id, tier: 1 })),
+  ];
+  const roster = [projector, ...productIds.map(id =>
+    makeRecipe("make_" + id, [{ itemId: raw, amount: 1 }], [{ itemId: id, amount: 1 }]))];
+  const solve = () => calculateProductionPlan([
+    ...productIds.map(itemId => ({itemId, rate: 1})),
+    { itemId: projector.outputs[0].itemId, rate: 1 },
+  ], inputs, roster, [...facilities, FAC], {
+    rawMaterials: new Set([raw, ...projector.inputs.map(input => input.itemId)]),
+    metastorageRoutes: [{ sourceDomain: DomainId.DOMAIN_1, cycleSeconds: 60, ttvBudgetPerMinute: 10,
+      itemCosts: new Map(productIds.map((id, i) => [id, i === 0 ? 1.0000001 : 1])) }],
+  });
+  const sequential = await solve();
+  expect(sequential.metastorageImports.map(i => i.itemId)).toEqual([productIds[0]]);
+  let failBatch = false;
+  const completed: ItemId[] = [];
+  let pending: (() => void) | undefined;
+  class BatchWorker {
+    onmessage!: (event: {data: {results: Awaited<ReturnType<typeof solveBatch>>}}) => void;
+    onerror!: (error: Error) => void;
+    terminate() {}
+    postMessage(batch: CandidateBatch) {
+      const reply = async () => {
+        const results = await solveBatch(batch);
+        completed.push(batch.candidates[0].itemId);
+        this.onmessage({data: {results}});
+      };
+      if (failBatch) return this.onerror(new Error("worker unavailable"));
+      if (!pending) pending = reply;
+      else void reply().then(pending);
+    }
+  }
+  try {
+    vi.stubGlobal("navigator", { hardwareConcurrency: 3 });
+    vi.stubGlobal("Worker", BatchWorker);
+    expect((await solve()).metastorageImports).toEqual(sequential.metastorageImports);
+    expect(completed).toEqual([productIds[4], productIds[0]]);
+    failBatch = true;
+    expect((await solve()).metastorageImports).toEqual(sequential.metastorageImports);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

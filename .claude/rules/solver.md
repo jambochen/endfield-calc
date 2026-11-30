@@ -119,7 +119,7 @@ ALWAYS ACTIVE (hard game facts, unlike the opt-in `powerSustain`); `options.gasS
 ## Facility caps (LP + packer)
 
 `facilityCaps?: ReadonlyMap<FacilityId, number>` threads end-to-end:
-- App.tsx aggregates AIC `effectiveCaps` + structures `solver.role === "instance"` per active domain.
+- `usePlanningRegion` aggregates AIC `effectiveCaps` + structures `solver.role === "instance"` per active domain.
 - `calculator.ts` forwards it to `buildBipartiteGraph` (for the variant-recipe filter) AND to `calculateFlows` AND to `packBins`.
 - `lp-solver.ts` emits per-facility constraint `Σ_{r : r.facilityId === F} x_r ≤ cap + slack` (`faccap_*_${facilityId}`), slack penalized by `SLACK_PENALTY` in every lex pass — soft so demand above `cap × throughput` with no alternative producer stays solvable (warn-only) instead of LP-infeasible.
 - The packer's existing per-facility cap block (`multi-formula-packing.ts:868-889`) stays in place as defence-in-depth; only multi-formula (cacheSlots) facilities pass through it. The user-facing warning is emitted by the CALCULATOR at plan assembly (`computeLimitViolations` → `computeOverCapWarnings(aggregates.physicalPerFacility, …)` → `plan.warnings`) — always-ceiled physical placements, catching single-formula fragmentation (fractional 12.0 fits cap 12, but five singleton forge recipes ⇒ 13 placements) that both the LP and the MIP legitimately accept.

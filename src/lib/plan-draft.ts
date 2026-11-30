@@ -3,8 +3,8 @@ import type { ItemId, RecipeId } from "@/types";
 import type { ProductionTarget } from "@/components/panels/TargetItemsGrid";
 import { DEFAULT_MACHINES_PER_VAPORIZER } from "./sustain-constants";
 
-export interface SavedPlan {
-  version: string;
+interface SavedPlan {
+  version: "1";
   /** `locked` is optional/additive: legacy saves omit it (= unlocked). */
   targets: { itemId: string; rate: number; locked?: boolean }[];
   recipeOverrides: Record<string, string>;
@@ -13,20 +13,20 @@ export interface SavedPlan {
   /**
    * Optional. When absent (legacy saves predating bin-fusion), the
    * loader defaults to `true` (bin-fusion on) — matching the
-   * `parseHash` default.
+   * share-link default.
    */
   binFusion?: boolean;
   /**
    * Optional. Self-sustaining power (Thermal Bank battery burning).
    * When absent (legacy saves), defaults to `false` — matching the
-   * `parseHash` default.
+   * share-link default.
    */
   powerSustain?: boolean;
   /**
    * Optional. Gas-environment coverage ratio (1.4): how many env-gated
    * machines one Gas Dispersing Unit's 13×13 aura covers. When absent,
    * defaults to `DEFAULT_MACHINES_PER_VAPORIZER` — matching the
-   * `parseHash` default.
+   * share-link default.
    */
   machinesPerVaporizer?: number;
 }
@@ -77,19 +77,21 @@ function normalizeDraft(data: Omit<SavedPlan, "version">): PlanDraft {
   };
 }
 
+function isSavedPlan(data: unknown): data is SavedPlan {
+  if (!record(data) || data.version !== "1" || typeof data.ceilMode !== "boolean") return false;
+  const optionalBoolean = (v: unknown) => v === undefined || typeof v === "boolean";
+  return Array.isArray(data.targets) && data.targets.every(target =>
+    record(target) && typeof target.itemId === "string" && typeof target.rate === "number" &&
+    optionalBoolean(target.locked)
+  ) && record(data.recipeOverrides) && Object.values(data.recipeOverrides).every(value => typeof value === "string") &&
+    Array.isArray(data.manualRawMaterials) && data.manualRawMaterials.every(value => typeof value === "string") &&
+    optionalBoolean(data.binFusion) && optionalBoolean(data.powerSustain) &&
+    (data.machinesPerVaporizer === undefined || typeof data.machinesPerVaporizer === "number");
+}
+
 export function decodePlanFile(data: unknown): PlanDraft {
-  if (!record(data) || data.version !== "1" || !Array.isArray(data.targets) ||
-      !record(data.recipeOverrides) || !Array.isArray(data.manualRawMaterials) ||
-      typeof data.ceilMode !== "boolean" ||
-      !data.targets.every(t => record(t) && typeof t.itemId === "string" && typeof t.rate === "number" &&
-        (t.locked === undefined || typeof t.locked === "boolean")) ||
-      !Object.values(data.recipeOverrides).every(v => typeof v === "string") ||
-      !data.manualRawMaterials.every(v => typeof v === "string") ||
-      ![data.binFusion, data.powerSustain].every(v => v === undefined || typeof v === "boolean") ||
-      (data.machinesPerVaporizer !== undefined && typeof data.machinesPerVaporizer !== "number")) {
-    throw new Error("Invalid production plan");
-  }
-  return normalizeDraft(data as unknown as SavedPlan);
+  if (!isSavedPlan(data)) throw new Error("Invalid production plan");
+  return normalizeDraft(data);
 }
 
 export function decodePlanHash(hash: string): PlanDraft {
@@ -106,15 +108,23 @@ export function decodePlanHash(hash: string): PlanDraft {
   });
 }
 
-export function serializeHash(
-  targets: ProductionTarget[],
-  recipeOverrides: Map<ItemId, RecipeId>,
-  manualRawMaterials: Set<ItemId>,
-  ceilMode: boolean,
-  binFusion: boolean,
-  powerSustain: boolean,
-  machinesPerVaporizer: number,
-): string {
+export function encodePlanFile(draft: PlanDraft): SavedPlan {
+  return {
+    version: "1",
+    targets: draft.targets,
+    recipeOverrides: Object.fromEntries(draft.recipeOverrides),
+    manualRawMaterials: [...draft.manualRawMaterials],
+    ceilMode: draft.ceilMode,
+    binFusion: draft.binFusion,
+    powerSustain: draft.powerSustain,
+    ...(draft.machinesPerVaporizer !== DEFAULT_MACHINES_PER_VAPORIZER
+      ? { machinesPerVaporizer: draft.machinesPerVaporizer } : {}),
+  };
+}
+
+export function serializeHash({
+  targets, recipeOverrides, manualRawMaterials, ceilMode, binFusion, powerSustain, machinesPerVaporizer,
+}: PlanDraft): string {
   const params = new URLSearchParams();
 
   if (targets.length > 0) {
@@ -162,5 +172,3 @@ export function serializeHash(
 
   return params.toString();
 }
-
-

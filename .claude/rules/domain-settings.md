@@ -1,5 +1,6 @@
 ---
 paths:
+  - "src/hooks/usePlanningRegion.ts"
   - "src/hooks/useDomainSettings.ts"
   - "src/lib/aic-cascade.ts"
   - "src/lib/aic-research-helpers.ts"
@@ -32,7 +33,7 @@ paths:
 
 ## Region structures (`structures` sub-state + "Structures" tab)
 
-Region-exclusive **map structures** the user opts into (not roster/AIC buildings). Today: the Wuling Purification Node (3 Sewage Inlets + 1 Byproduct Outlet, a linear prereq chain). **Wired to the solver** via `facilityRecipeVariants` + the App-layer bridge in `src/App.tsx`.
+Region-exclusive **map structures** the user opts into (not roster/AIC buildings). Today: the Wuling Purification Node (3 Sewage Inlets + 1 Byproduct Outlet, a linear prereq chain). **Wired to the solver** via `facilityRecipeVariants` + the regional planning model in `src/hooks/usePlanningRegion.ts`.
 
 - **Registry** (AUTO-GENERATED — `pnpm run extract:structures`): `src/data/region-subsystems.ts` → `regionStructures: ReadonlyMap<DomainId, readonly RegionStructure[]>`. Each entry carries `requires` (the chain), `nodeId` / `index` / `iconSlug` (display; names resolve from the `structure` locale namespace), and a `solver: { role, facilityId }` discriminator. The structure's `id` is the upstream game building id verbatim (e.g. `liquid_clean_gate_1`):
   - `role: "instance"` — each enabled instance adds +1 to `facilityCaps[facilityId]` (Sewage Inlets 1/2/3 contribute to `LIQUID_CLEAN_GATE_1`).
@@ -40,7 +41,7 @@ Region-exclusive **map structures** the user opts into (not roster/AIC buildings
   - The structure carries no rate numbers — those live on the real `Recipe` entries pointed to by `facilityRecipeVariants`. Single source of truth between what the UI annotates and what the LP runs.
 - IDs are a closed `RegionStructureId` enum (`constants.ts`), kept distinct from `FacilityId` because a structure is conceptually a user-facing toggle that *maps to* a facility, not a facility itself.
 - **State**: `structures.enabled: ReadonlySet<string>` keyed by `structureKey(domainId, structureId)`; `structures.toggle(domainId, id)` enforces the chain via `cascadeStructureChain` (enable pulls prereqs, disable drops dependents). **Allow-list, default off** (opt-in) — the opposite of AIC's deny-list-all-on default.
-- **App-side bridge** (`src/App.tsx`):
+- **Regional planning model** (`src/hooks/usePlanningRegion.ts`):
   - `facilityCaps` memo adds `+1` per enabled `role: "instance"` structure across active domains, on top of the AIC `effectiveCaps` aggregation.
   - `structureVariantExcluded` memo walks `facilityRecipeVariants` × `regionStructures` × enabled set. Per variant facility: no `instance` enabled → exclude **both** variants; `instance` enabled + toggle OFF → exclude the `toggled` variant (only the pure-sink `default`); `instance` enabled + toggle ON → exclude **nothing** (both variants kept — the toggle is additive, issue #90). Applied to `availableRecipes` BEFORE reachability so excluded variants can't leak into the LP.
 - **Calculator defence**: `calculator.ts` mirrors the variant filter (`optInVariantRecipeIds`) so direct callers (tests, future programmatic entry points) get the same semantics without having to pass the App-side filter.
@@ -52,7 +53,7 @@ Region-exclusive **map structures** the user opts into (not roster/AIC buildings
 
 Per-**source**-region outbound route mode for Metastorage Transfer: `"auto"` (default — exports to whichever region is being planned) / `"disabled"` / a locked destination `DomainId`. State: `metastorage.routeModes` (materialized for every key of `metastorageSources`; in-memory map stores deviations only) + `setRouteMode(source, mode)` (validates capability, rejects self-routes/unknown destinations; `"auto"` deletes the entry). Persisted as the deviations-only `metastorage.routes` block (absent = all auto); loader drops unknown/incapable sources, `mode === source`, unknown destinations — dropping re-defaults to auto.
 
-App bridge (`src/App.tsx`): source `S` feeds the `currentDomain = D` plan iff `S ∈ metastorageSources ∧ S ≠ D ∧ S active ∧ mode ∈ {"auto", D}`. Resolved routes become `MetastorageRouteConfig[]` (budget/min + `cycleSeconds` + full eligible `itemCosts`); their items seed `computeRecipeReachability` (4th param — configuration-level capability, unlike manual raws) AND the `useProductionPlan` auto-prune (import-only targets survive while a route is live).
+Regional planning model (`src/hooks/usePlanningRegion.ts`): source `S` feeds the `currentDomain = D` plan iff `S ∈ metastorageSources ∧ S ≠ D ∧ S active ∧ mode ∈ {"auto", D}`. Resolved routes become `MetastorageRouteConfig[]` (budget/min + `cycleSeconds` + full eligible `itemCosts`); their items seed `computeRecipeReachability` (4th param — configuration-level capability, unlike manual raws) AND the `useProductionPlan` auto-prune (import-only targets survive while a route is live).
 
 UI: `MetastorageContent` in a region-conditional tab that renders for **source-capable** regions only (`metastorageSources.has(editingDomain)`) — the inverse of every other tab's "destination-side" framing. No item picker by design (auto-selection is the calculator's job).
 
@@ -89,7 +90,7 @@ UI: `MetastorageContent` in a region-conditional tab that renders for **source-c
 
 - User-overridable per-(facility, domain) caps live in `aic.capOverrides: ReadonlyMap<string, number>` keyed by `capKey(facilityId, domainId)` = `${facilityId}\u0000${domainId}`.
 - `aic.effectiveCaps` derives `base + raises` (or override if set) per facility per domain.
-- `App.tsx` builds the aggregate `facilityCaps: ReadonlyMap<FacilityId, number>` (sum across active domains of `effectiveCaps`, PLUS `+1` per enabled `role: "instance"` structure) and threads it into:
+- `usePlanningRegion` builds the aggregate `facilityCaps: ReadonlyMap<FacilityId, number>` (sum across active domains of `effectiveCaps`, PLUS `+1` per enabled `role: "instance"` structure) and threads it into:
   1. The **LP** (`lp-solver.ts` per-facility cap constraint) — soft upper bound with `SLACK_PENALTY`: `Σ_{r : r.facilityId === F} x_r ≤ cap + slack`. The penalty makes the LP respect the cap whenever any alternative producer exists; slack engages only when demand is otherwise infeasible.
   2. The **packer** (`multi-formula-packing.ts` cap constraints) as the second line of defence (kept post-LP cap-aware so the integer packing also respects the cap). Only multi-formula (cacheSlots) facilities pass through the MIP — single-formula facilities emit singleton bins that bypass it.
   3. `computeOverCapWarnings(aggregates.physicalPerFacility, facilityCaps)` (`plan-helpers.ts`, called by the calculator at plan assembly via `computeLimitViolations`) — the diagnostic emission into `plan.warnings`, on **always-ceiled physical placement counts** (in-game caps are hard limits on whole buildings; fractional usage that fits can still fragment into more placements than the cap — the Forge-of-the-Sky 12.0-fractional/13-physical case). Emits `{ kind: "facility-over-cap", facilityId, used, cap }` per offending facility, `used` integer. Covers BOTH recipe-bin facilities AND pickup-point source facilities (pump_1, pump_2, unloader_1) uniformly through `aggregateBinTotals.physicalPerFacility`.

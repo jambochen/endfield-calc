@@ -1,11 +1,11 @@
-import { decodePlanFile, decodePlanHash, serializeHash, sanitizeMachinesPerVaporizer, type SavedPlan } from "@/lib/plan-draft";
+import { DEFAULT_MACHINES_PER_VAPORIZER } from "@/lib/sustain-constants";
+import { decodePlanFile, decodePlanHash, serializeHash, sanitizeMachinesPerVaporizer, encodePlanFile } from "@/lib/plan-draft";
 import {
   calculate,
   initCalcEngine,
   isCalcEngineReady,
   isCalcSuperseded,
 } from "@/lib/calc-client";
-import { DEFAULT_MACHINES_PER_VAPORIZER } from "@/lib/sustain-constants";
 import { useTargetOptimizer } from "@/hooks/useTargetOptimizer";
 import { items, recipes, facilities, powerFuels, MAX_TARGETS } from "@/data";
 import { useState, useMemo, useCallback, useRef, useEffect } from "react";
@@ -200,7 +200,7 @@ function formatPlanWarning(
  * is capped.
  *
  * `metastorageRoutes` are the Metastorage import routes resolved for
- * the current region by App.tsx. Threaded into
+ * the current region by usePlanningRegion. Threaded into
  * `calculateProductionPlan` (which auto-selects each route's single
  * transferred item) and consulted by the auto-prune effect so an
  * import-only target survives while its route is live.
@@ -233,21 +233,17 @@ export function useProductionPlan(region: PlanningRegion) {
     setMachinesPerVaporizerState(sanitizeMachinesPerVaporizer(value));
   }, []);
 
+  const draft = useMemo(() => ({
+    targets, recipeOverrides, manualRawMaterials, ceilMode, binFusion, powerSustain, machinesPerVaporizer,
+  }), [targets, recipeOverrides, manualRawMaterials, ceilMode, binFusion, powerSustain, machinesPerVaporizer]);
+
   useEffect(() => {
-    const hash = serializeHash(
-      targets,
-      recipeOverrides,
-      manualRawMaterials,
-      ceilMode,
-      binFusion,
-      powerSustain,
-      machinesPerVaporizer,
-    );
+    const hash = serializeHash(draft);
     const newUrl = hash
       ? `${window.location.pathname}${window.location.search}#${hash}`
       : window.location.pathname + window.location.search;
     history.replaceState(null, "", newUrl);
-  }, [targets, recipeOverrides, manualRawMaterials, ceilMode, binFusion, powerSustain, machinesPerVaporizer]);
+  }, [draft]);
 
   // The calculation engine (HiGHS WASM inside the calc worker, with a
   // main-thread fallback — see `calc-client.ts`) initialises async.
@@ -949,23 +945,7 @@ export function useProductionPlan(region: PlanningRegion) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleSavePlan = useCallback(() => {
-    const data: SavedPlan = {
-      version: "1",
-      targets: targets.map((t) => ({
-        itemId: t.itemId,
-        rate: t.rate,
-        ...(t.locked ? { locked: true } : {}),
-      })),
-      recipeOverrides: Object.fromEntries(recipeOverrides),
-      manualRawMaterials: Array.from(manualRawMaterials),
-      ceilMode,
-      binFusion,
-      powerSustain,
-      ...(machinesPerVaporizer !== DEFAULT_MACHINES_PER_VAPORIZER
-        ? { machinesPerVaporizer }
-        : {}),
-    };
-    const json = JSON.stringify(data, null, 2);
+    const json = JSON.stringify(encodePlanFile(draft), null, 2);
     const blob = new Blob([json], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -975,39 +955,36 @@ export function useProductionPlan(region: PlanningRegion) {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-  }, [targets, recipeOverrides, manualRawMaterials, ceilMode, binFusion, powerSustain, machinesPerVaporizer]);
+  }, [draft]);
 
+  const importSequence = useRef(0);
   const handleOpenPlan = useCallback(() => {
-    if (!fileInputRef.current) {
-      const input = document.createElement("input");
-      input.type = "file";
-      input.accept = ".json,application/json";
-      input.onchange = (e) => {
-        const file = (e.target as HTMLInputElement).files?.[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-          try {
-            const draft = decodePlanFile(JSON.parse(ev.target?.result as string));
-            resetEditContext({ disarm: true });
-            setTargets(draft.targets);
-            setRecipeOverrides(draft.recipeOverrides);
-            setManualRawMaterials(draft.manualRawMaterials);
-            setCeilMode(draft.ceilMode);
-            setBinFusion(draft.binFusion);
-            setPowerSustain(draft.powerSustain);
-            setMachinesPerVaporizer(draft.machinesPerVaporizer);
-          } catch {
-            toast.error(t("invalidPlanFile"));
-          }
-        };
-        reader.readAsText(file);
-      };
-      fileInputRef.current = input;
-    }
-    fileInputRef.current.value = "";
-    fileInputRef.current.click();
-  }, [resetEditContext, setMachinesPerVaporizer, t]);
+    const input = fileInputRef.current ?? document.createElement("input");
+    fileInputRef.current = input;
+    input.type = "file";
+    input.accept = ".json,application/json";
+    input.value = "";
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const sequence = ++importSequence.current;
+      try {
+        const draft = decodePlanFile(JSON.parse(await file.text()));
+        if (sequence !== importSequence.current) return;
+        resetEditContext({ disarm: true });
+        setTargets(draft.targets);
+        setRecipeOverrides(draft.recipeOverrides);
+        setManualRawMaterials(draft.manualRawMaterials);
+        setCeilMode(draft.ceilMode);
+        setBinFusion(draft.binFusion);
+        setPowerSustain(draft.powerSustain);
+        setMachinesPerVaporizerState(draft.machinesPerVaporizer);
+      } catch {
+        if (sequence === importSequence.current) toast.error(t("invalidPlanFile"));
+      }
+    };
+    input.click();
+  }, [resetEditContext, t]);
 
   return {
     targets,

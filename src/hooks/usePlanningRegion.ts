@@ -317,9 +317,19 @@ export function usePlanningRegion(settings: DomainSettingsValue) {
     [settings.rawLimits.overrides, settings.currentDomain],
   );
 
-  const availableRecipeIds = useMemo(() => new Set(availableRecipes.map(recipe => recipe.id)), [availableRecipes]);
-  const producibleItems = useMemo(() => new Set(availableRecipes.flatMap(recipe => recipe.outputs.map(output => output.itemId))), [availableRecipes]);
-  return { availableRecipes, reachableItems, metastorageOnlyItemIds, regionRawMaterials, facilityCaps, rawMaterialCaps, metastorageRoutes, availableRecipeIds, producibleItems, importableItems: metastorageSeedItems };
+  const availableRecipeIds = useMemo(
+    () => new Set(availableRecipes.map(recipe => recipe.id)),
+    [availableRecipes],
+  );
+  const producibleItems = useMemo(
+    () => new Set(availableRecipes.flatMap(recipe => recipe.outputs.map(output => output.itemId))),
+    [availableRecipes],
+  );
+  return {
+    availableRecipes, reachableItems, metastorageOnlyItemIds, regionRawMaterials,
+    facilityCaps, rawMaterialCaps, metastorageRoutes, availableRecipeIds,
+    producibleItems, importableItems: metastorageSeedItems,
+  };
 }
 
 export type PlanningRegion = ReturnType<typeof usePlanningRegion>;
