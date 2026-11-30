@@ -1,4 +1,5 @@
 {
+  "invalidPlanFile": "생산 계획 파일이 잘못되었습니다.",
   "autoPruneSummary_one": "현재 설정으로 생산할 수 없는 아이템 {{count}}개를 제거했습니다.",
   "autoPruneSummary_other": "현재 설정으로 생산할 수 없는 아이템 {{count}}개를 제거했습니다.",
   "ceilMode": "설비 수 올림",

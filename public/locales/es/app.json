@@ -1,4 +1,5 @@
 {
+  "invalidPlanFile": "El archivo del plan de producción no es válido.",
   "autoPruneSummary_one": "Se eliminó {{count}} objeto que tu configuración actual ya no puede producir.",
   "autoPruneSummary_other": "Se eliminaron {{count}} objetos que tu configuración actual ya no puede producir.",
   "ceilMode": "Redondear instalaciones hacia arriba",

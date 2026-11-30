@@ -1,4 +1,5 @@
 {
+  "invalidPlanFile": "生産計画ファイルが無効です。",
   "autoPruneSummary_one": "現在の設定で生産できないアイテム {{count}} 件を削除しました。",
   "autoPruneSummary_other": "現在の設定で生産できないアイテム {{count}} 件を削除しました。",
   "ceilMode": "設備数を切り上げ",

@@ -1,4 +1,5 @@
 {
+  "invalidPlanFile": "生产计划文件无效。",
   "autoPruneSummary_one": "已移除 {{count}} 个当前设置无法生产的物品。",
   "autoPruneSummary_other": "已移除 {{count}} 个当前设置无法生产的物品。",
   "ceilMode": "设备数向上取整",

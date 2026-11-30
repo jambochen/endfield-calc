@@ -1,3 +1,4 @@
+import { decodePlanFile, decodePlanHash, serializeHash, sanitizeMachinesPerVaporizer, type SavedPlan } from "@/lib/plan-draft";
 import {
   calculate,
   initCalcEngine,
@@ -59,34 +60,6 @@ export type PowerTarget = {
   facility: Facility;
 };
 
-interface SavedPlan {
-  version: string;
-  /** `locked` is optional/additive: legacy saves omit it (= unlocked). */
-  targets: { itemId: string; rate: number; locked?: boolean }[];
-  recipeOverrides: Record<string, string>;
-  manualRawMaterials: string[];
-  ceilMode: boolean;
-  /**
-   * Optional. When absent (legacy saves predating bin-fusion), the
-   * loader defaults to `true` (bin-fusion on) — matching the
-   * `parseHash` default.
-   */
-  binFusion?: boolean;
-  /**
-   * Optional. Self-sustaining power (Thermal Bank battery burning).
-   * When absent (legacy saves), defaults to `false` — matching the
-   * `parseHash` default.
-   */
-  powerSustain?: boolean;
-  /**
-   * Optional. Gas-environment coverage ratio (1.4): how many env-gated
-   * machines one Gas Dispersing Unit's 13×13 aura covers. When absent,
-   * defaults to `DEFAULT_MACHINES_PER_VAPORIZER` — matching the
-   * `parseHash` default.
-   */
-  machinesPerVaporizer?: number;
-}
-
 /**
  * A user-pinned (item, recipe) pair where the LP chose to produce zero
  * of the pinned recipe. The pin is a hard producer-set narrowing in
@@ -106,187 +79,6 @@ interface SavedPlan {
  * picker + reset affordance as normal rows.
  */
 export type IneffectivePin = { itemId: ItemId; recipeId: RecipeId };
-
-interface ParsedHashState {
-  targets: ProductionTarget[];
-  recipeOverrides: Map<ItemId, RecipeId>;
-  manualRawMaterials: Set<ItemId>;
-  ceilMode: boolean;
-  binFusion: boolean;
-  powerSustain: boolean;
-  machinesPerVaporizer: number;
-}
-
-/** Sanitize an `mpv` value: integer in [1, 16], else the default. */
-function sanitizeMachinesPerVaporizer(value: number): number {
-  if (!Number.isFinite(value)) return DEFAULT_MACHINES_PER_VAPORIZER;
-  const int = Math.round(value);
-  return int >= 1 && int <= 16 ? int : DEFAULT_MACHINES_PER_VAPORIZER;
-}
-
-function parseHash(): ParsedHashState {
-  const defaultState: ParsedHashState = {
-    targets: [],
-    recipeOverrides: new Map(),
-    manualRawMaterials: new Set(),
-    ceilMode: false,
-    // binFusion defaults to ON. The hash key `bf=0` opts out;
-    // omitting `bf` (or setting `bf=1`) keeps the default ON.
-    binFusion: true,
-    // powerSustain defaults to OFF. The hash key `ps=1` opts in.
-    powerSustain: false,
-    // Gas-env coverage ratio defaults to 4. The hash key `mpv=N` tunes.
-    machinesPerVaporizer: DEFAULT_MACHINES_PER_VAPORIZER,
-  };
-
-  try {
-    const hash = window.location.hash.slice(1); // remove leading '#'
-    if (!hash) return defaultState;
-
-    const params = new URLSearchParams(hash);
-    const knownItemIds = new Set(items.map((item) => item.id));
-    const knownRecipeIds = new Set(recipes.map((recipe) => recipe.id));
-
-    // Parse targets: t=item_steel:6,item_glass:3
-    // A trailing `l` on the rate marks the target as locked
-    // (t=item_steel:6l). Backward AND forward compatible: old URLs have
-    // no suffix (= unlocked), and old app versions reading a new URL
-    // still get the rate via parseFloat("6l") === 6, merely dropping
-    // the flag.
-    const targetsRaw = params.get("t");
-    const parsedTargets: ProductionTarget[] = [];
-    if (targetsRaw) {
-      for (const part of targetsRaw.split(",")) {
-        const colonIdx = part.lastIndexOf(":");
-        if (colonIdx === -1) continue;
-        const itemId = part.slice(0, colonIdx) as ItemId;
-        const rateStr = part.slice(colonIdx + 1);
-        const locked = rateStr.endsWith("l");
-        const rate = parseFloat(rateStr);
-        if (knownItemIds.has(itemId) && isFinite(rate) && rate >= 0) {
-          parsedTargets.push(
-            locked ? { itemId, rate, locked: true } : { itemId, rate },
-          );
-        }
-      }
-    }
-
-    // Parse recipeOverrides: r=item_steel:recipe_alloy
-    const recipeRaw = params.get("r");
-    const parsedRecipeOverrides = new Map<ItemId, RecipeId>();
-    if (recipeRaw) {
-      for (const part of recipeRaw.split(",")) {
-        const colonIdx = part.indexOf(":");
-        if (colonIdx === -1) continue;
-        const itemId = part.slice(0, colonIdx) as ItemId;
-        const recipeId = part.slice(colonIdx + 1) as RecipeId;
-        if (knownItemIds.has(itemId) && knownRecipeIds.has(recipeId)) {
-          parsedRecipeOverrides.set(itemId, recipeId);
-        }
-      }
-    }
-
-    // Parse manualRawMaterials: m=item_coal,item_wood
-    const manualRaw = params.get("m");
-    const parsedManualRawMaterials = new Set<ItemId>();
-    if (manualRaw) {
-      for (const rawId of manualRaw.split(",")) {
-        const itemId = rawId as ItemId;
-        if (knownItemIds.has(itemId)) {
-          parsedManualRawMaterials.add(itemId);
-        }
-      }
-    }
-
-    // Parse ceilMode: c=1
-    const ceilRaw = params.get("c");
-    const parsedCeilMode = ceilRaw === "1";
-
-    // Parse binFusion: bf=0 disables (default on).
-    const binFusionRaw = params.get("bf");
-    const parsedBinFusion = binFusionRaw !== "0";
-
-    // Parse powerSustain: ps=1 enables (default off).
-    const parsedPowerSustain = params.get("ps") === "1";
-
-    // Parse machinesPerVaporizer: mpv=N (default 4).
-    const mpvRaw = params.get("mpv");
-    const parsedMachinesPerVaporizer =
-      mpvRaw !== null
-        ? sanitizeMachinesPerVaporizer(parseFloat(mpvRaw))
-        : DEFAULT_MACHINES_PER_VAPORIZER;
-
-    return {
-      targets: parsedTargets,
-      recipeOverrides: parsedRecipeOverrides,
-      manualRawMaterials: parsedManualRawMaterials,
-      ceilMode: parsedCeilMode,
-      binFusion: parsedBinFusion,
-      powerSustain: parsedPowerSustain,
-      machinesPerVaporizer: parsedMachinesPerVaporizer,
-    };
-  } catch {
-    return defaultState;
-  }
-}
-
-function serializeHash(
-  targets: ProductionTarget[],
-  recipeOverrides: Map<ItemId, RecipeId>,
-  manualRawMaterials: Set<ItemId>,
-  ceilMode: boolean,
-  binFusion: boolean,
-  powerSustain: boolean,
-  machinesPerVaporizer: number,
-): string {
-  const params = new URLSearchParams();
-
-  if (targets.length > 0) {
-    params.set(
-      "t",
-      targets
-        .map((t) => `${t.itemId}:${t.rate}${t.locked ? "l" : ""}`)
-        .join(","),
-    );
-  }
-
-  if (recipeOverrides.size > 0) {
-    params.set(
-      "r",
-      Array.from(recipeOverrides.entries())
-        .map(([itemId, recipeId]) => `${itemId}:${recipeId}`)
-        .join(","),
-    );
-  }
-
-  if (manualRawMaterials.size > 0) {
-    params.set("m", Array.from(manualRawMaterials).join(","));
-  }
-
-  if (ceilMode) {
-    params.set("c", "1");
-  }
-
-  // Only emit `bf=0` when the user disabled bin-fusion. The default
-  // (on) keeps the hash short.
-  if (!binFusion) {
-    params.set("bf", "0");
-  }
-
-  // Only emit `ps=1` when self-sustaining power is enabled (default off).
-  if (powerSustain) {
-    params.set("ps", "1");
-  }
-
-  // Only emit `mpv=N` when the gas-env coverage ratio differs from the
-  // default. The default keeps the hash short.
-  if (machinesPerVaporizer !== DEFAULT_MACHINES_PER_VAPORIZER) {
-    params.set("mpv", String(machinesPerVaporizer));
-  }
-
-  return params.toString();
-}
-
 
 /**
  * Format one structured `PlanWarning` into a display string.
@@ -423,7 +215,7 @@ export function useProductionPlan(
 ) {
   const { t } = useTranslation("app");
 
-  const initialState = useMemo(() => parseHash(), []);
+  const initialState = useMemo(() => decodePlanHash(window.location.hash.slice(1)), []);
 
   const [targets, setTargets] = useState<ProductionTarget[]>(
     initialState.targets,
@@ -1286,42 +1078,17 @@ export function useProductionPlan(
         const reader = new FileReader();
         reader.onload = (ev) => {
           try {
-            const data = JSON.parse(ev.target?.result as string) as SavedPlan;
-            if (data.version !== "1") return;
-            // Whole-array replacement: any remembered "last edited"
-            // index now points into a different plan. Clear it and
-            // disarm auto-fit until the user edits — loading an
-            // over-limit plan is not an edit and must not trigger an
-            // immediate rebalance.
+            const draft = decodePlanFile(JSON.parse(ev.target?.result as string));
             resetEditContext({ disarm: true });
-            setTargets(
-              data.targets.map((t) =>
-                t.locked === true
-                  ? { itemId: t.itemId as ItemId, rate: t.rate, locked: true }
-                  : { itemId: t.itemId as ItemId, rate: t.rate },
-              ),
-            );
-            setRecipeOverrides(
-              new Map(
-                Object.entries(data.recipeOverrides).map(([k, v]) => [
-                  k as ItemId,
-                  v as RecipeId,
-                ]),
-              ),
-            );
-            setManualRawMaterials(new Set(data.manualRawMaterials as ItemId[]));
-            setCeilMode(data.ceilMode);
-            // Legacy saves (pre-bin-fusion) omit `binFusion`; default to on
-            // to match `parseHash` and the in-app default.
-            setBinFusion(data.binFusion ?? true);
-            // Legacy saves omit `powerSustain`; default off (parseHash).
-            setPowerSustain(data.powerSustain ?? false);
-            // Legacy saves omit `machinesPerVaporizer`; default 4.
-            setMachinesPerVaporizer(
-              data.machinesPerVaporizer ?? DEFAULT_MACHINES_PER_VAPORIZER,
-            );
+            setTargets(draft.targets);
+            setRecipeOverrides(draft.recipeOverrides);
+            setManualRawMaterials(draft.manualRawMaterials);
+            setCeilMode(draft.ceilMode);
+            setBinFusion(draft.binFusion);
+            setPowerSustain(draft.powerSustain);
+            setMachinesPerVaporizer(draft.machinesPerVaporizer);
           } catch {
-            // ignore invalid files
+            toast.error(t("invalidPlanFile"));
           }
         };
         reader.readAsText(file);
@@ -1330,7 +1097,7 @@ export function useProductionPlan(
     }
     fileInputRef.current.value = "";
     fileInputRef.current.click();
-  }, [resetEditContext, setMachinesPerVaporizer]);
+  }, [resetEditContext, setMachinesPerVaporizer, t]);
 
   return {
     targets,

@@ -1,4 +1,5 @@
 {
+  "invalidPlanFile": "Invalid production plan file.",
   "autoPruneSummary_one": "Removed {{count}} item no longer producible by your current settings.",
   "autoPruneSummary_other": "Removed {{count}} items no longer producible by your current settings.",
   "ceilMode": "Round up facilities",
