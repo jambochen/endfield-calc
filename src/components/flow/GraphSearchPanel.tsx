@@ -1,6 +1,6 @@
 import { useMemo, useState, useCallback } from "react";
 import { Panel, useReactFlow, type Node } from "@xyflow/react";
-import { Search } from "lucide-react";
+import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
 import { ItemIcon } from "../production/recipe-cells";
@@ -20,6 +20,7 @@ import type {
 
 /** Zoom used when jumping to a result from further out. */
 const JUMP_MIN_ZOOM = 0.8;
+const PAGE_SIZE = 8;
 
 interface GraphSearchPanelProps {
   nodes: Node[];
@@ -34,8 +35,8 @@ interface DisplayCandidate extends SearchCandidate {
 /**
  * "Ctrl-F for buildings": filters graph nodes by the names actually
  * displayed on their cards (headline item + facility, current locale)
- * and jumps to + pins the chosen one. Enter = first result; Escape
- * clears. Rendered inside <ReactFlow> so useReactFlow has context.
+ * and jumps to + pins the chosen one. Enter and arrows cycle through matches;
+ * Escape clears. Rendered inside <ReactFlow> so useReactFlow has context.
  */
 export default function GraphSearchPanel({
   nodes,
@@ -44,6 +45,12 @@ export default function GraphSearchPanel({
   const { t } = useTranslation("production");
   const { setCenter, getZoom } = useReactFlow();
   const [query, setQuery] = useState("");
+  const [currentId, setCurrentId] = useState<string>();
+
+  function updateQuery(value: string) {
+    setQuery(value);
+    setCurrentId(undefined);
+  }
 
   // Candidate list mirrors what the cards display. Keyed on the node-ID
   // SIGNATURE, not the array identity: dragging a node produces a new
@@ -129,9 +136,12 @@ export default function GraphSearchPanel({
 
   const results = useMemo(
     () =>
-      filterSearchCandidates(candidates, query) as DisplayCandidate[],
+      filterSearchCandidates(candidates, query, candidates.length) as DisplayCandidate[],
     [candidates, query],
   );
+
+  const index = results.findIndex((result) => result.id === currentId);
+  const pageStart = Math.floor(Math.max(index, 0) / PAGE_SIZE) * PAGE_SIZE;
 
   const jumpTo = useCallback(
     (nodeId: string) => {
@@ -144,50 +154,98 @@ export default function GraphSearchPanel({
         duration: 400,
       });
       onSelectResult(nodeId);
-      setQuery("");
+      setCurrentId(nodeId);
     },
     [nodes, setCenter, getZoom, onSelectResult],
   );
 
+  function step(direction: 1 | -1) {
+    const count = results.length;
+    if (!count) return;
+    const from = index < 0 && direction === -1 ? 0 : index;
+    jumpTo(results[(from + direction + count) % count].id);
+  }
+
   return (
     <Panel position="top-left">
-      <div className="w-60">
+      <div
+        className="w-60"
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+            updateQuery("");
+            if (event.target instanceof HTMLElement) event.target.blur();
+          }
+        }}
+      >
         <div className="relative">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
           <Input
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => updateQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                setQuery("");
-                e.currentTarget.blur();
-              } else if (e.key === "Enter" && results.length > 0) {
-                jumpTo(results[0].id);
+              if (e.nativeEvent.isComposing || !results.length) return;
+              if (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                step(e.key === "ArrowUp" || (e.key === "Enter" && e.shiftKey) ? -1 : 1);
               }
             }}
             placeholder={t("tree.searchPlaceholder")}
-            className="h-8 pl-8 text-xs bg-card shadow-sm"
+            className="h-8 px-8 text-xs bg-card shadow-sm"
             aria-label={t("tree.searchPlaceholder")}
           />
+          {query && (
+            <button
+              type="button"
+              aria-label={t("tree.searchClear")}
+              className="absolute top-1 right-1 rounded p-1 hover:bg-accent"
+              onClick={() => updateQuery("")}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
         {query.trim().length > 0 && (
           <div className="mt-1 rounded-md border border-border bg-card shadow-md overflow-hidden">
+            {results.length > 1 && (
+              <div className="flex items-center justify-end gap-1 border-b px-1 py-0.5">
+                <span className="mr-1 text-xs tabular-nums text-muted-foreground" aria-live="polite">
+                  {index + 1}/{results.length}
+                </span>
+                <button
+                  type="button"
+                  aria-label={t("tree.searchPrevious")}
+                  className="rounded p-1 hover:bg-accent"
+                  onClick={() => step(-1)}
+                >
+                  <ChevronUp className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={t("tree.searchNext")}
+                  className="rounded p-1 hover:bg-accent"
+                  onClick={() => step(1)}
+                >
+                  <ChevronDown className="h-4 w-4" />
+                </button>
+              </div>
+            )}
             {results.length === 0 ? (
               <div className="px-2.5 py-2 text-xs text-muted-foreground">
                 {t("tree.searchNoResults")}
               </div>
             ) : (
-              results.map((result) => (
+              results.slice(pageStart, pageStart + PAGE_SIZE).map((result) => (
                 <button
                   key={result.id}
                   type="button"
+                  aria-current={currentId === result.id ? "true" : undefined}
                   onClick={() => jumpTo(result.id)}
-                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground"
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-accent hover:text-accent-foreground aria-current:bg-accent aria-current:text-accent-foreground"
                 >
                   {result.item && <ItemIcon item={result.item} size="sm" />}
                   <span className="truncate font-medium">{result.label}</span>
                   {result.sublabel && (
-                    <span className="ml-auto truncate text-muted-foreground">
+                    <span className="ml-auto truncate text-muted-foreground" title={result.sublabel}>
                       {result.sublabel}
                     </span>
                   )}
